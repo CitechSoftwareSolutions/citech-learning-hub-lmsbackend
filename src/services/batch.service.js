@@ -1,0 +1,697 @@
+const batchRepository = require("../repositories/batch.repository");
+const coursePriceService = require("./coursePrice.service");
+const { normalizeTeam, DEFAULT_STUDENT_TEAM } = require("../config/studentTeams");
+const { parseWhatsappGroupUrl } = require("../utils/whatsappGroupUrl");
+const groupInviteService = require("./groupInvite.service");
+
+const ALLOWED_ACCESS_STATUSES = ["OPEN", "CLOSED"];
+const ALLOWED_BATCH_STATUSES = ["ACTIVE", "INACTIVE", "COMPLETED"];
+const ALLOWED_BATCH_TYPES = ["CORE_THEORY", "RAPID_REVISION"];
+
+/**
+ * Validate and create a new batch (LMS-BATCH-01)
+ * @param {object} inputData
+ * @returns {Promise<object>}
+ */
+async function createBatch(inputData) {
+  if (!inputData || typeof inputData !== "object" || Array.isArray(inputData)) {
+    const error = new Error("Request body is required");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const {
+    courseId,
+    batchName,
+    batchType,
+    startDate,
+    endDate,
+    capacity,
+    accessStatus,
+    status,
+    whatsappGroupUrl,
+    batchId,
+    createdAt,
+  } = inputData;
+
+  // 1. Reject client-supplied generated fields
+  if (batchId !== undefined || createdAt !== undefined) {
+    const error = new Error("System-generated fields (batchId, createdAt) cannot be supplied");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 2. Validate courseId
+  if (
+    courseId === undefined ||
+    courseId === null ||
+    courseId === "" ||
+    !Number.isInteger(Number(courseId)) ||
+    Number(courseId) <= 0
+  ) {
+    const error = new Error("Course ID is required and must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  const numericCourseId = Number(courseId);
+
+  // 3. Validate batchName
+  if (
+    batchName === undefined ||
+    batchName === null ||
+    typeof batchName !== "string" ||
+    batchName.trim().length === 0
+  ) {
+    const error = new Error("Batch name is required and cannot be empty");
+    error.statusCode = 400;
+    throw error;
+  }
+  const normalizedBatchName = batchName.trim();
+
+  // 4. Validate batchType
+  if (
+    batchType === undefined ||
+    batchType === null ||
+    typeof batchType !== "string" ||
+    batchType.trim().length === 0
+  ) {
+    const error = new Error("batchType must be CORE_THEORY or RAPID_REVISION");
+    error.statusCode = 400;
+    throw error;
+  }
+  const upperBatchType = batchType.trim().toUpperCase();
+  if (!ALLOWED_BATCH_TYPES.includes(upperBatchType)) {
+    const error = new Error("batchType must be CORE_THEORY or RAPID_REVISION");
+    error.statusCode = 400;
+    throw error;
+  }
+  const normalizedBatchType = upperBatchType;
+
+  // 5. Validate startDate
+  let normalizedStartDate = null;
+  if (startDate !== undefined && startDate !== null && startDate !== "") {
+    const parsedStart = new Date(startDate);
+    if (isNaN(parsedStart.getTime())) {
+      const error = new Error("Start date must be a valid date");
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedStartDate = parsedStart;
+  }
+
+  // 6. Validate endDate
+  let normalizedEndDate = null;
+  if (endDate !== undefined && endDate !== null && endDate !== "") {
+    const parsedEnd = new Date(endDate);
+    if (isNaN(parsedEnd.getTime())) {
+      const error = new Error("End date must be a valid date");
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedEndDate = parsedEnd;
+  }
+
+  // 7. Validate temporal constraints (present or future dates; no past dates)
+  const now = new Date();
+  const startOfTodayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
+  const startOfTodayLocal = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+  const earliestAllowedDate = new Date(Math.min(startOfTodayUtc.getTime(), startOfTodayLocal.getTime()));
+
+  if (normalizedStartDate && normalizedStartDate < earliestAllowedDate) {
+    const error = new Error("Start date cannot be in the past");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (normalizedEndDate && normalizedEndDate < earliestAllowedDate) {
+    const error = new Error("End date cannot be in the past");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 8. Validate date relationship (endDate must be strictly after startDate)
+  if (normalizedStartDate && normalizedEndDate) {
+    const startDay = normalizedStartDate.toISOString().slice(0, 10);
+    const endDay = normalizedEndDate.toISOString().slice(0, 10);
+
+    if (endDay === startDay || normalizedEndDate.getTime() === normalizedStartDate.getTime()) {
+      const error = new Error("End date cannot be the same as start date");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    if (normalizedEndDate < normalizedStartDate) {
+      const error = new Error("End date cannot be earlier than start date");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  // 7. Validate capacity
+  if (
+    capacity === undefined ||
+    capacity === null ||
+    capacity === "" ||
+    !Number.isInteger(Number(capacity)) ||
+    Number(capacity) <= 0
+  ) {
+    const error = new Error("Capacity is required and must be a positive integer (at least 1)");
+    error.statusCode = 400;
+    throw error;
+  }
+  const normalizedCapacity = Number(capacity);
+
+  // 8. Validate & Normalize accessStatus
+  let normalizedAccessStatus = "OPEN";
+  if (accessStatus !== undefined && accessStatus !== null && accessStatus !== "") {
+    if (typeof accessStatus !== "string") {
+      const error = new Error(`Invalid access status. Allowed values are: ${ALLOWED_ACCESS_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperAccess = accessStatus.trim().toUpperCase();
+    if (!ALLOWED_ACCESS_STATUSES.includes(upperAccess)) {
+      const error = new Error(`Invalid access status. Allowed values are: ${ALLOWED_ACCESS_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedAccessStatus = upperAccess;
+  }
+
+  // 9. Validate & Normalize status
+  let normalizedStatus = "ACTIVE";
+  if (status !== undefined && status !== null && status !== "") {
+    if (typeof status !== "string") {
+      const error = new Error(`Invalid batch status. Allowed values are: ${ALLOWED_BATCH_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperStatus = status.trim().toUpperCase();
+    if (!ALLOWED_BATCH_STATUSES.includes(upperStatus)) {
+      const error = new Error(`Invalid batch status. Allowed values are: ${ALLOWED_BATCH_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedStatus = upperStatus;
+  }
+
+  // 10. Verify referenced Course exists
+  const referencedCourse = await batchRepository.getCourseById(numericCourseId);
+  if (!referencedCourse) {
+    const error = new Error("Referenced course not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // 11. Create batch via repository
+  const batchPayload = {
+    courseId: numericCourseId,
+    batchName: normalizedBatchName,
+    batchType: normalizedBatchType,
+    startDate: normalizedStartDate,
+    endDate: normalizedEndDate,
+    capacity: normalizedCapacity,
+    accessStatus: normalizedAccessStatus,
+    status: normalizedStatus,
+    whatsappGroupUrl: parseWhatsappGroupUrl(whatsappGroupUrl),
+  };
+
+  return await batchRepository.createBatch(batchPayload);
+}
+
+/**
+ * Retrieve and filter batches (LMS-BATCH-02)
+ * @param {object} queryParams
+ * @returns {Promise<Array<object>>}
+ */
+async function getBatches(queryParams = {}) {
+  const {
+    search,
+    courseId,
+    batchType,
+    status,
+    accessStatus,
+    minCapacity,
+    maxCapacity,
+    startDateFrom,
+    startDateTo,
+    sortBy = "createdAt",
+    sortOrder = "desc",
+  } = queryParams;
+
+  const where = {};
+
+  // 1. Search by batchName (case-insensitive)
+  if (search !== undefined && search !== null && typeof search === "string") {
+    const trimmedSearch = search.trim();
+    if (trimmedSearch.length > 0) {
+      where.batchName = { contains: trimmedSearch, mode: "insensitive" };
+    }
+  }
+
+  // 2. Filter by courseId
+  if (courseId !== undefined && courseId !== null && courseId !== "") {
+    if (!Number.isInteger(Number(courseId)) || Number(courseId) <= 0) {
+      const error = new Error("Course ID filter must be a positive integer");
+      error.statusCode = 400;
+      throw error;
+    }
+    where.courseId = Number(courseId);
+  }
+
+  // 3. Filter by batchType
+  if (batchType !== undefined && batchType !== null && batchType !== "") {
+    if (typeof batchType !== "string") {
+      const error = new Error(`Invalid batchType. Allowed values are: ${ALLOWED_BATCH_TYPES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperBatchType = batchType.trim().toUpperCase();
+    if (!ALLOWED_BATCH_TYPES.includes(upperBatchType)) {
+      const error = new Error(`Invalid batchType. Allowed values are: ${ALLOWED_BATCH_TYPES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    where.batchType = upperBatchType;
+  }
+
+  // 4. Filter by status
+  if (status !== undefined && status !== null && status !== "") {
+    if (typeof status !== "string") {
+      const error = new Error(`Invalid batch status. Allowed values are: ${ALLOWED_BATCH_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperStatus = status.trim().toUpperCase();
+    if (!ALLOWED_BATCH_STATUSES.includes(upperStatus)) {
+      const error = new Error(`Invalid batch status. Allowed values are: ${ALLOWED_BATCH_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    where.status = upperStatus;
+  }
+
+  // 5. Filter by accessStatus
+  if (accessStatus !== undefined && accessStatus !== null && accessStatus !== "") {
+    if (typeof accessStatus !== "string") {
+      const error = new Error(`Invalid access status. Allowed values are: ${ALLOWED_ACCESS_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperAccess = accessStatus.trim().toUpperCase();
+    if (!ALLOWED_ACCESS_STATUSES.includes(upperAccess)) {
+      const error = new Error(`Invalid access status. Allowed values are: ${ALLOWED_ACCESS_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    where.accessStatus = upperAccess;
+  }
+
+  // 6. Filter by capacity range (minCapacity / maxCapacity)
+  let numMinCapacity;
+  let numMaxCapacity;
+
+  if (minCapacity !== undefined && minCapacity !== null && minCapacity !== "") {
+    numMinCapacity = Number(minCapacity);
+    if (!Number.isInteger(numMinCapacity) || numMinCapacity < 1) {
+      const error = new Error("minCapacity must be a positive integer (at least 1)");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  if (maxCapacity !== undefined && maxCapacity !== null && maxCapacity !== "") {
+    numMaxCapacity = Number(maxCapacity);
+    if (!Number.isInteger(numMaxCapacity) || numMaxCapacity < 1) {
+      const error = new Error("maxCapacity must be a positive integer (at least 1)");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  if (numMinCapacity !== undefined && numMaxCapacity !== undefined && numMinCapacity > numMaxCapacity) {
+    const error = new Error("minCapacity cannot be greater than maxCapacity");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (numMinCapacity !== undefined || numMaxCapacity !== undefined) {
+    where.capacity = {};
+    if (numMinCapacity !== undefined) where.capacity.gte = numMinCapacity;
+    if (numMaxCapacity !== undefined) where.capacity.lte = numMaxCapacity;
+  }
+
+  // 7. Filter by startDate range (startDateFrom / startDateTo)
+  let parsedStartDateFrom;
+  let parsedStartDateTo;
+
+  if (startDateFrom !== undefined && startDateFrom !== null && startDateFrom !== "") {
+    parsedStartDateFrom = new Date(startDateFrom);
+    if (isNaN(parsedStartDateFrom.getTime())) {
+      const error = new Error("startDateFrom must be a valid date");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  if (startDateTo !== undefined && startDateTo !== null && startDateTo !== "") {
+    parsedStartDateTo = new Date(startDateTo);
+    if (isNaN(parsedStartDateTo.getTime())) {
+      const error = new Error("startDateTo must be a valid date");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
+  if (parsedStartDateFrom && parsedStartDateTo && parsedStartDateFrom > parsedStartDateTo) {
+    const error = new Error("startDateFrom cannot be later than startDateTo");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (parsedStartDateFrom || parsedStartDateTo) {
+    where.startDate = {};
+    if (parsedStartDateFrom) where.startDate.gte = parsedStartDateFrom;
+    if (parsedStartDateTo) where.startDate.lte = parsedStartDateTo;
+  }
+
+  // 8. Sorting validation
+  const ALLOWED_SORT_FIELDS = ["createdAt", "batchName", "startDate", "endDate", "capacity", "courseId"];
+  const ALLOWED_SORT_ORDERS = ["asc", "desc"];
+
+  if (!ALLOWED_SORT_FIELDS.includes(sortBy)) {
+    const error = new Error(`Invalid sortBy field. Allowed fields are: ${ALLOWED_SORT_FIELDS.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const normalizedSortOrder = typeof sortOrder === "string" ? sortOrder.trim().toLowerCase() : "desc";
+  if (!ALLOWED_SORT_ORDERS.includes(normalizedSortOrder)) {
+    const error = new Error(`Invalid sortOrder. Allowed values are: ${ALLOWED_SORT_ORDERS.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const orderBy = {
+    [sortBy]: normalizedSortOrder,
+  };
+
+  return await batchRepository.getBatches({ where, orderBy });
+}
+
+/**
+ * Retrieve single batch by ID (LMS-BATCH-02)
+ * @param {string|number} batchIdParam
+ * @returns {Promise<object>}
+ */
+async function getBatchById(batchIdParam) {
+  if (
+    batchIdParam === undefined ||
+    batchIdParam === null ||
+    batchIdParam === "" ||
+    !Number.isInteger(Number(batchIdParam)) ||
+    Number(batchIdParam) <= 0
+  ) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const numericBatchId = Number(batchIdParam);
+  const batch = await batchRepository.getBatchById(numericBatchId);
+
+  if (!batch) {
+    const error = new Error("Batch not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  return batch;
+}
+
+const ALLOWED_ENROLLMENT_ACCESS_STATUSES = ["OPEN", "CLOSED"];
+const ALLOWED_ENROLLMENT_STATUSES = ["ACTIVE", "SUSPENDED", "COMPLETED"];
+
+/**
+ * Assign a student to a batch (LMS-BATCH-03)
+ * @param {string|number} batchIdParam
+ * @param {object} inputData
+ * @returns {Promise<object>}
+ */
+async function assignStudentToBatch(batchIdParam, inputData) {
+  // 1. Validate batchIdParam
+  if (
+    batchIdParam === undefined ||
+    batchIdParam === null ||
+    batchIdParam === "" ||
+    !Number.isInteger(Number(batchIdParam)) ||
+    Number(batchIdParam) <= 0
+  ) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  const numericBatchId = Number(batchIdParam);
+
+  // 2. Validate inputData
+  if (!inputData || typeof inputData !== "object" || Array.isArray(inputData)) {
+    const error = new Error("Request body is required");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  const { studentId, studentCode, accessStatus, status, team } = inputData;
+  // The student's team in this batch; left unset it takes the database default
+  const normalizedTeam = team === undefined || team === null || team === "" ? undefined : normalizeTeam(team);
+
+  // 3. Validate the student reference. Admins know students by their student code (e.g. STU-2026-0001),
+  // so that is what the assign form sends; the internal numeric studentId is still accepted.
+  const hasStudentCode = studentCode !== undefined && studentCode !== null && studentCode !== "";
+  let numericStudentId = null;
+  let normalizedStudentCode = null;
+  if (hasStudentCode) {
+    if (typeof studentCode !== "string" || studentCode.trim() === "") {
+      const error = new Error("Student ID must be text such as STU-2026-0001");
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedStudentCode = studentCode.trim();
+  } else if (
+    studentId === undefined ||
+    studentId === null ||
+    studentId === "" ||
+    !Number.isInteger(Number(studentId)) ||
+    Number(studentId) <= 0
+  ) {
+    const error = new Error("Student ID is required");
+    error.statusCode = 400;
+    throw error;
+  } else {
+    numericStudentId = Number(studentId);
+  }
+
+  // 4. Validate accessStatus
+  let normalizedAccessStatus = "OPEN";
+  if (accessStatus !== undefined && accessStatus !== null && accessStatus !== "") {
+    if (typeof accessStatus !== "string") {
+      const error = new Error(`Invalid access status. Allowed values are: ${ALLOWED_ENROLLMENT_ACCESS_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperAccess = accessStatus.trim().toUpperCase();
+    if (!ALLOWED_ENROLLMENT_ACCESS_STATUSES.includes(upperAccess)) {
+      const error = new Error(`Invalid access status. Allowed values are: ${ALLOWED_ENROLLMENT_ACCESS_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedAccessStatus = upperAccess;
+  }
+
+  // 5. Validate status
+  let normalizedStatus = "ACTIVE";
+  if (status !== undefined && status !== null && status !== "") {
+    if (typeof status !== "string") {
+      const error = new Error(`Invalid enrollment status. Allowed values are: ${ALLOWED_ENROLLMENT_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const upperStatus = status.trim().toUpperCase();
+    if (!ALLOWED_ENROLLMENT_STATUSES.includes(upperStatus)) {
+      const error = new Error(`Invalid enrollment status. Allowed values are: ${ALLOWED_ENROLLMENT_STATUSES.join(", ")}`);
+      error.statusCode = 400;
+      throw error;
+    }
+    normalizedStatus = upperStatus;
+  }
+
+  // 6. Verify Batch exists
+  const batch = await batchRepository.getBatchById(numericBatchId);
+  if (!batch) {
+    const error = new Error("Batch not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // 7. Verify Student exists and associated user has STUDENT role
+  const student = normalizedStudentCode
+    ? await batchRepository.getStudentByCode(normalizedStudentCode)
+    : await batchRepository.getStudentById(numericStudentId);
+  if (!student) {
+    const error = new Error("Student not found");
+    error.statusCode = 404;
+    throw error;
+  }
+  numericStudentId = student.studentId;
+
+  if (!student.user || student.user.role !== "STUDENT") {
+    const error = new Error("Selected user is not a student");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  // 8. Prevent duplicate assignment to the same batch
+  const existingEnrollment = await batchRepository.getBatchEnrollment(numericStudentId, numericBatchId);
+  if (existingEnrollment) {
+    const error = new Error("Student is already assigned to this batch");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 9. Enforce Batch capacity
+  const activeEnrollmentCount = await batchRepository.countBatchActiveEnrollments(numericBatchId);
+  if (activeEnrollmentCount >= batch.capacity) {
+    const error = new Error("Batch capacity has been reached");
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 10. Price snapshot for the student's team (main price, or the offer price while one runs)
+  const { fields: priceSnapshot } = await coursePriceService.quoteForEnrollment({
+    courseId: batch.courseId,
+    team: normalizedTeam || DEFAULT_STUDENT_TEAM,
+  });
+
+  // 11. Create Enrollment record
+  const enrollment = await batchRepository.createEnrollment({
+    studentId: numericStudentId,
+    batchId: numericBatchId,
+    accessStatus: normalizedAccessStatus,
+    status: normalizedStatus,
+    ...(normalizedTeam && { team: normalizedTeam }),
+    ...priceSnapshot,
+  });
+
+  // A student added to a batch that has a WhatsApp group is invited to it straight away
+  if (batch.whatsappGroupUrl && student.user.email) {
+    groupInviteService
+      .sendInvites([{ email: student.user.email, fullName: student.user.fullName }], {
+        groupLabel: `${batch.course?.courseName ? batch.course.courseName + " - " : ""}${batch.batchName}`,
+        whatsappUrl: batch.whatsappGroupUrl,
+      })
+      .catch((err) => console.error("[batch] WhatsApp group invite failed:", err.message));
+  }
+
+  return enrollment;
+}
+
+/**
+ * Set or clear the WhatsApp group link of a batch
+ * @param {string|number} batchIdParam
+ * @param {object} inputData
+ * @returns {Promise<object>}
+ */
+async function updateBatchGroupLink(batchIdParam, inputData) {
+  const batch = await getBatchById(batchIdParam);
+  if (!inputData || inputData.whatsappGroupUrl === undefined) {
+    const error = new Error("whatsappGroupUrl is required (send an empty value to remove the link)");
+    error.statusCode = 400;
+    throw error;
+  }
+  return await batchRepository.updateBatch(batch.batchId, {
+    whatsappGroupUrl: parseWhatsappGroupUrl(inputData.whatsappGroupUrl),
+  });
+}
+
+/**
+ * Email the batch's WhatsApp group link to every student registered in it
+ * @param {string|number} batchIdParam
+ * @returns {Promise<{total: number, sent: number, failed: number}>}
+ */
+async function sendBatchGroupLink(batchIdParam) {
+  const batch = await getBatchById(batchIdParam);
+  if (!batch.whatsappGroupUrl) {
+    const error = new Error("This batch has no WhatsApp group link yet");
+    error.statusCode = 409;
+    throw error;
+  }
+  const contacts = await batchRepository.listBatchContacts(batch.batchId);
+  return groupInviteService.sendInvites(contacts, {
+    groupLabel: `${batch.course?.courseName ? batch.course.courseName + " - " : ""}${batch.batchName}`,
+    whatsappUrl: batch.whatsappGroupUrl,
+  });
+}
+
+/**
+ * Delete a batch (LMS-BATCH-04)
+ * @param {string|number} batchIdParam
+ * @returns {Promise<object>}
+ */
+async function deleteBatch(batchIdParam) {
+  // 1. Validate batchIdParam
+  if (
+    batchIdParam === undefined ||
+    batchIdParam === null ||
+    batchIdParam === "" ||
+    !Number.isInteger(Number(batchIdParam)) ||
+    Number(batchIdParam) <= 0
+  ) {
+    const error = new Error("Invalid batch ID. Must be a positive integer");
+    error.statusCode = 400;
+    throw error;
+  }
+  const numericBatchId = Number(batchIdParam);
+
+  // 2. Check batch existence and dependent records
+  const batchWithCounts = await batchRepository.getBatchWithDependencyCounts(numericBatchId);
+  if (!batchWithCounts) {
+    const error = new Error("Batch not found");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  // 3. Relational integrity check
+  const { _count } = batchWithCounts;
+  const dependencies = [];
+  if (_count.enrollments > 0) dependencies.push(`${_count.enrollments} enrollment(s)`);
+  if (_count.lectureMaterials > 0) dependencies.push(`${_count.lectureMaterials} lecture material(s)`);
+  if (_count.exams > 0) dependencies.push(`${_count.exams} exam(s)`);
+  if (_count.assignments > 0) dependencies.push(`${_count.assignments} assignment(s)`);
+  if (_count.attendanceSessions > 0) dependencies.push(`${_count.attendanceSessions} attendance session(s)`);
+  if (_count.lecturerAssignments > 0) dependencies.push(`${_count.lecturerAssignments} lecturer assignment(s)`);
+
+  if (dependencies.length > 0) {
+    const error = new Error(
+      `Cannot delete batch: dependent records exist (${dependencies.join(", ")}). Please remove or reassign them first.`
+    );
+    error.statusCode = 409;
+    throw error;
+  }
+
+  // 4. Perform database deletion
+  return await batchRepository.deleteBatch(numericBatchId);
+}
+
+module.exports = {
+  createBatch,
+  getBatches,
+  getBatchById,
+  assignStudentToBatch,
+  updateBatchGroupLink,
+  sendBatchGroupLink,
+  deleteBatch,
+  ALLOWED_ACCESS_STATUSES,
+  ALLOWED_BATCH_STATUSES,
+  ALLOWED_BATCH_TYPES,
+  ALLOWED_ENROLLMENT_ACCESS_STATUSES,
+  ALLOWED_ENROLLMENT_STATUSES,
+};

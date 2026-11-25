@@ -1,0 +1,119 @@
+# CI for the CITECH LMS backend: runs the checks on every push and pull request.
+#
+# Deployment is intentionally NOT configured. The MRCGP LMS deployed to its own
+# VPS from this workflow; the CITECH LMS needs its own server, database and
+# secrets. Add build/deploy jobs here once that infrastructure exists, and make
+# sure they never point at the MRCGP server or database.
+
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: citech_lms_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    env:
+      NODE_ENV: test
+      PORT: 4000
+      API_URL: http://localhost:4000
+      CORS_ORIGIN: http://localhost:3000
+      FRONTEND_URL: http://localhost:3000
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/citech_lms_test?schema=public
+      # Each DB-backed integration suite gets its own database - they are not
+      # reset between runs, so sharing one lets an earlier suite's leftover
+      # rows cause spurious failures in the next (see payments/recordings below).
+      TEST_DATABASE_URL_PAYMENTS: postgresql://postgres:postgres@localhost:5432/citech_lms_test_payments?schema=public
+      TEST_DATABASE_URL_RECORDINGS: postgresql://postgres:postgres@localhost:5432/citech_lms_test_recordings?schema=public
+      JWT_ACCESS_SECRET: ci_test_access_secret
+      JWT_REFRESH_SECRET: ci_test_refresh_secret
+      JWT_ACCESS_EXPIRES_IN: 15m
+      JWT_REFRESH_EXPIRES_IN: 7d
+      BCRYPT_SALT_ROUNDS: 10
+      R2_ACCOUNT_ID: ""
+      R2_ACCESS_KEY_ID: ""
+      R2_SECRET_ACCESS_KEY: ""
+      R2_BUCKET_NAME: ci-test-bucket
+      R2_PUBLIC_BASE_URL: http://localhost
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - run: npx prisma generate
+
+      - name: Install postgresql-client
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+
+      - name: Create the integration-test databases
+        run: |
+          PGPASSWORD=postgres psql -h localhost -U postgres -c "CREATE DATABASE citech_lms_test_payments;"
+          PGPASSWORD=postgres psql -h localhost -U postgres -c "CREATE DATABASE citech_lms_test_recordings;"
+
+      - name: Apply migrations (main test database)
+        run: npx prisma migrate deploy
+
+      - name: Apply migrations (payments integration database)
+        run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL_PAYMENTS }}
+
+      - name: Apply migrations (recordings integration database)
+        run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL_RECORDINGS }}
+
+      - name: Master regression suite
+        run: npm test
+
+      - name: Mocked / in-memory suites
+        run: |
+          npm run test:payments
+          npm run test:materials
+          npm run test:announcements
+          npm run test:student-materials
+          npm run test:courses
+          npm run test:material-teams
+          npm run test:mock-exams
+          npm run test:course-registrations
+          npm run test:website-accounts
+
+      # test:materials:db (real Cloudflare R2) and test:vimeo (live Vimeo API)
+      # are intentionally not run here - they touch real third-party services
+      # and have no CI credentials configured for them.
+      - name: Local-only DB integration suites (payments)
+        run: npm run test:payments:db
+        env:
+          TEST_DATABASE_URL: ${{ env.TEST_DATABASE_URL_PAYMENTS }}
+
+      - name: Local-only DB integration suites (recordings)
+        run: npm run test:recordings:db
+        env:
+          TEST_DATABASE_URL: ${{ env.TEST_DATABASE_URL_RECORDINGS }}

@@ -1,0 +1,23 @@
+const express = require("express");
+const sessionController = require("../controllers/session.controller");
+const { authenticateToken, authorizeRoles } = require("../middleware/auth.middleware");
+
+const router = express.Router();
+
+// PATCH /api/sessions/:sessionId - Update session (e.g. liveUrl)
+router.patch(
+  "/:sessionId",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  sessionController.updateSession
+);
+
+// PATCH /api/sessions/:sessionId/reschedule - Reschedule a single session
+router.patch(
+  "/:sessionId/reschedule",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  sessionController.rescheduleSession
+);
+
+module.exports = router;

@@ -1,0 +1,76 @@
+# ---- Dependencies ----
+node_modules/
+.pnp
+.pnp.js
+
+# ---- Environment variables (NEVER commit real secrets) ----
+.env
+.env.local
+.env.*.local
+.env.development
+.env.production
+.env.test
+# Keep the template committed:
+!.env.example
+
+# ---- Uploaded files (bank slips saved locally when R2 is not configured) ----
+uploads/
+
+# ---- Logs ----
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ---- Runtime / process ----
+pids/
+*.pid
+*.seed
+*.pid.lock
+
+# ---- Build output ----
+dist/
+build/
+out/
+
+# ---- Prisma ----
+# Generated client (regenerated via `prisma generate`)
+# Uncomment if you don't want the generated client tracked:
+# prisma/generated/
+# Never commit a local SQLite dev db if you ever use one:
+*.db
+*.db-journal
+
+# ---- Testing / coverage ----
+coverage/
+.nyc_output/
+
+# ---- Caches ----
+.cache/
+.npm/
+.eslintcache
+.turbo/
+
+# ---- Uploads / temp media (should live in R2, not the repo) ----
+uploads/
+tmp/
+temp/
+
+# ---- OS files ----
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---- Editor / IDE ----
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+
+# ---- Misc ----
+*.tgz
+.vercel
