@@ -30,8 +30,9 @@ function stripCourseMetadata(description) {
 /**
  * The origin the public link points at.
  *
- * The admin's browser knows the address the frontend is actually served from,
- * so it passes that as baseUrl; only its origin is kept. Without one the
+ * The admin's browser knows the address the LMS is actually served from (its
+ * home, e.g. https://learn.citech.live/lms), so it passes that as baseUrl; the
+ * origin and path are kept, the query and hash dropped. Without one the
  * configured FRONTEND_URL is used.
  *
  * @param {unknown} baseUrl
@@ -39,7 +40,7 @@ function stripCourseMetadata(description) {
  */
 function resolvePublicOrigin(baseUrl) {
   if (baseUrl === undefined || baseUrl === null || baseUrl === "") {
-    return new URL(env.FRONTEND_URL).origin;
+    return withoutTrailingSlash(new URL(env.FRONTEND_URL));
   }
   let parsed;
   try {
@@ -50,7 +51,12 @@ function resolvePublicOrigin(baseUrl) {
   if (!["http:", "https:"].includes(parsed.protocol) || parsed.username || parsed.password) {
     throw httpError("baseUrl must be a valid http(s) URL");
   }
-  return parsed.origin;
+  return withoutTrailingSlash(parsed);
+}
+
+/** Origin plus path of a URL, without a trailing slash (the LMS may live under e.g. /lms) */
+function withoutTrailingSlash(url) {
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }
 
 function buildFreeCoursesLink(baseUrl) {

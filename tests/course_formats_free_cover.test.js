@@ -250,8 +250,8 @@ async function run() {
 
   await test("12. The share message names the course, strips hidden metadata and carries the common link", async () => {
     courseRepository.getCourseSharingInfo = async () => FREE_COURSE;
-    const share = await freeCourseService.getFreeCourseShare(9, "https://lms.example.com/admin/courses?x=1");
-    assert.strictEqual(share.shareLink, "https://lms.example.com/free-courses", "only the origin is kept");
+    const share = await freeCourseService.getFreeCourseShare(9, "https://lms.example.com/lms/?x=1#top");
+    assert.strictEqual(share.shareLink, "https://lms.example.com/lms/free-courses", "origin and LMS path kept, query dropped");
     assert.ok(share.shareMessage.includes("Intro to Study Skills"));
     assert.ok(share.shareMessage.includes("A short intro."));
     assert.ok(share.shareMessage.includes(share.shareLink));
