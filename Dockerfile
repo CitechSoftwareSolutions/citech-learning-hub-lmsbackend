@@ -23,7 +23,7 @@ ENV NODE_ENV=production
 # ffmpeg converts uploaded recordings into encrypted streaming (HLS)
 RUN apk add --no-cache ffmpeg
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev --ignore-scripts
 COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=build /app/node_modules/@prisma/client ./node_modules/@prisma/client
 COPY prisma.config.js ./
