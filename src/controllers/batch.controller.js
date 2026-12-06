@@ -209,6 +209,16 @@ function sendError(res, error, label) {
   return res.status(500).json({ success: false, message: "Internal server error" });
 }
 
+/** PATCH /api/batches/:batchId - edit a batch's details */
+async function updateBatch(req, res) {
+  try {
+    const batch = await batchService.updateBatchDetails(req.params.batchId, req.body);
+    return res.status(200).json({ success: true, message: "Batch updated", data: batch });
+  } catch (error) {
+    return sendError(res, error, "Error updating batch:");
+  }
+}
+
 /** PATCH /api/batches/:batchId/whatsapp-group - set or clear the batch's WhatsApp group link */
 async function updateBatchGroupLink(req, res) {
   try {
@@ -229,7 +239,20 @@ async function sendBatchGroupLink(req, res) {
   }
 }
 
+/** GET /api/batches/suggest-name?courseId=&startDate= */
+async function suggestBatchName(req, res, next) {
+  try {
+    const data = await batchService.suggestBatchName(req.query);
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+    return next(error);
+  }
+}
+
 module.exports = {
+  suggestBatchName,
+  updateBatch,
   updateBatchGroupLink,
   sendBatchGroupLink,
   createBatch,

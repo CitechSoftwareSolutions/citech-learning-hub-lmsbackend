@@ -97,6 +97,8 @@ router.patch("/:courseId/featured", authenticateToken, requireAdmin, courseOffer
 router.get("/:courseId/offers", authenticateToken, requireAdmin, courseOfferController.listOffers);
 router.post("/:courseId/offers", authenticateToken, requireAdmin, courseOfferController.createOffer);
 router.patch("/:courseId/offers/:offerId", authenticateToken, requireAdmin, courseOfferController.updateOffer);
+// POST /api/courses/:courseId/offers/:offerId/reuse - Run an earlier offer again with new dates
+router.post("/:courseId/offers/:offerId/reuse", authenticateToken, requireAdmin, courseOfferController.reuseOffer);
 // POST /api/courses/:courseId/offers/:offerId/end - Stop the offer now (kept as history)
 router.post("/:courseId/offers/:offerId/end", authenticateToken, requireAdmin, courseOfferController.endOffer);
 // DELETE /api/courses/:courseId/offers/:offerId - Only an offer that has not started

@@ -49,7 +49,9 @@ function offerEffectiveEnd(offer) {
 }
 
 /**
- * An offer is running at `at` when startsAt <= at < its effective end.
+ * An offer is running at `at` when startsAt <= at < its effective end and, for a seat-limited
+ * offer, while fewer students than its seat limit have paid at the offer price (seatsTaken,
+ * when the caller loaded it).
  * An offer an admin ended early still counts as running for moments before it was ended,
  * so a payment started just before that keeps the offer price.
  */
@@ -59,7 +61,22 @@ function isOfferRunning(offer, at = new Date()) {
   const starts = toTime(offer.startsAt);
   const end = offerEffectiveEnd(offer);
   if (now === null || starts === null || end === null) return false;
-  return starts <= now && now < end.getTime();
+  if (!(starts <= now && now < end.getTime())) return false;
+  return !isOfferFull(offer);
+}
+
+/** A seat-limited offer whose seats have all been taken */
+function isOfferFull(offer) {
+  if (!offer || offer.offerType !== "SEAT_LIMITED" || !offer.seatLimit) return false;
+  const taken = typeof offer.seatsTaken === "number" ? offer.seatsTaken : offer._count?.enrollments;
+  return typeof taken === "number" && taken >= offer.seatLimit;
+}
+
+/** Whether the offer applies to someone paying this way (installment plans may pay the main price) */
+function offerAppliesToPayment(offer, paymentType = "FULL_PAYMENT") {
+  if (!offer) return false;
+  if (offer.fullPaymentOnly === false) return true;
+  return !paymentType || paymentType === "FULL_PAYMENT";
 }
 
 /** The course's running offer at the given moment, if any */
@@ -100,10 +117,11 @@ function listPriceFor(course, team) {
  * @returns {{ listPrice: number|null, offerPrice: number|null, courseOfferId: number|null, price: number|null, offerEndsAt: Date|null }}
  *          price is what is owed right now
  */
-function quoteCoursePrice({ course, offers, team, at = new Date() }) {
+function quoteCoursePrice({ course, offers, team, at = new Date(), paymentType = "FULL_PAYMENT" }) {
   const listPrice = listPriceFor(course, team);
   const parts = splitTeam(team);
-  const offer = findRunningOffer(offers, at);
+  const running = findRunningOffer(offers, at);
+  const offer = running && offerAppliesToPayment(running, paymentType) ? running : null;
   const offerPrice = offer && parts ? offerPriceFor(offer, parts.format, parts.mode) : null;
 
   // An offer only counts when it is actually cheaper than the main price
@@ -159,6 +177,8 @@ function shouldLockOfferPrice(enrollment, startedAt = new Date()) {
 }
 
 module.exports = {
+  isOfferFull,
+  offerAppliesToPayment,
   splitTeam,
   offerEffectiveEnd,
   isOfferRunning,

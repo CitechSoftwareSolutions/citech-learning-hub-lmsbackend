@@ -56,7 +56,10 @@ async function createBooking(data) {
 }
 
 async function findBookingByReference(reference) {
-  return prisma.workshopBooking.findUnique({ where: { reference }, include: { workshop: true } });
+  return prisma.workshopBooking.findUnique({
+    where: { reference },
+    include: { workshop: true, slips: { orderBy: { uploadedAt: "desc" }, take: 1 } },
+  });
 }
 
 async function findBookingById(bookingId) {

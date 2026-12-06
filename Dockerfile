@@ -20,6 +20,8 @@ RUN npx prisma generate
 
 FROM base AS runtime
 ENV NODE_ENV=production
+# ffmpeg converts uploaded recordings into encrypted streaming (HLS)
+RUN apk add --no-cache ffmpeg
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma

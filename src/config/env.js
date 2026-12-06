@@ -22,6 +22,16 @@ module.exports = {
     },
   },
   MAX_FILE_SIZE_MB: parseInt(process.env.MAX_FILE_SIZE_MB || "50", 10),
+  // Recordings: uploaded in pieces, converted to encrypted HLS, original deleted
+  MEDIA: {
+    MAX_UPLOAD_MB: parseInt(process.env.RECORDING_MAX_UPLOAD_MB || "4096", 10),
+    CHUNK_SIZE_MB: Math.min(Math.max(parseInt(process.env.RECORDING_CHUNK_MB || "8", 10) || 8, 1), 32),
+    TEMP_DIR: process.env.RECORDING_TEMP_DIR || "",
+    FFMPEG_PATH: process.env.FFMPEG_PATH || "ffmpeg",
+    FFPROBE_PATH: process.env.FFPROBE_PATH || "ffprobe",
+    // Encrypts the per-video content keys stored in the database
+    KEY_SECRET: process.env.MEDIA_KEY_SECRET || process.env.JWT_ACCESS_SECRET || "",
+  },
   FRONTEND_URL: process.env.FRONTEND_URL || "http://localhost:3000",
   // Commercial Bank MPGS hosted checkout, used for mock exam bookings
   MPGS: {
@@ -48,6 +58,15 @@ module.exports = {
   REGISTRATION_NOTIFY_EMAIL: process.env.REGISTRATION_NOTIFY_EMAIL || process.env.SMTP_USER || "",
   // Time zone exam dates are shown in (emails)
   EXAM_TIMEZONE: process.env.EXAM_TIMEZONE || "Asia/Colombo",
+  // Built-in live classroom (Daily). Unset API key = live classroom switched off.
+  DAILY: {
+    API_KEY: process.env.DAILY_API_KEY || "",
+    API_URL: (process.env.DAILY_API_URL || "https://api.daily.co/v1").replace(/\/$/, ""),
+    // Keeps rooms of different environments (dev, staging, production) apart in one Daily account
+    ROOM_PREFIX: process.env.DAILY_ROOM_PREFIX || `citech-${process.env.NODE_ENV || "development"}`,
+    // People per room. Empty = the Daily plan's default (setting it needs a plan that allows it)
+    MAX_PARTICIPANTS: process.env.DAILY_MAX_PARTICIPANTS ? parseInt(process.env.DAILY_MAX_PARTICIPANTS, 10) || null : null,
+  },
   SMTP: {
     SERVICE: process.env.SMTP_SERVICE,
     HOST: process.env.SMTP_HOST,

@@ -1,14 +1,15 @@
 const crypto = require("crypto");
+const bcrypt = require("bcryptjs");
+const prisma = require("../config/db");
 const workshopRepository = require("../repositories/workshop.repository");
 const storageService = require("./storage.service");
-const mpgsService = require("./mpgs.service");
 const emailService = require("./email.service");
+const bankTransferEmails = require("./bankTransferEmails.service");
 const eventPassService = require("./eventPass.service");
 const groupInviteService = require("./groupInvite.service");
 const { parseWhatsappGroupUrl } = require("../utils/whatsappGroupUrl");
 const { detectSlipFileType } = require("../utils/fileSignature");
-const { MPGS, FRONTEND_URL, WEBSITE_URL } = require("../config/env");
-const { parseReturnUrl } = require("../utils/paymentReturn");
+const { FRONTEND_URL, WEBSITE_URL } = require("../config/env");
 const { BadRequestError, NotFoundError, ConflictError } = require("../utils/errors");
 
 /**
@@ -16,14 +17,15 @@ const { BadRequestError, NotFoundError, ConflictError } = require("../utils/erro
  *
  * Booking flow (website and LMS alike):
  *   1. createBooking   - the registration form; a PENDING booking, no seat yet.
- *                        The candidate is emailed a "pay now" link, so they can
- *                        come back and pay later.
- *   2. startCheckout   - an MPGS hosted checkout session for that booking
- *   3. verifyBooking   - after the gateway sends the candidate back, the order is
- *                        checked with the gateway; when paid the booking receives
- *                        the next seat number and the confirmation email is sent
+ *                        The candidate is emailed the bank transfer details and
+ *                        a link to upload the slip.
+ *   2. The slip is uploaded (registrationSlip.service) and an admin approves it in
+ *      Bank Slips; completePaidBooking then gives the next seat number.
  *
- * A free workshop (price 0) skips 2 and 3: the seat is given when the form is sent.
+ * A free workshop (price 0) skips 2: the seat is given when the form is sent.
+ *
+ * Everyone with a confirmed seat gets an LMS login (created if they have none), so they see
+ * the workshop, its link or live classroom, and the courses and workshops on offer.
  */
 
 const STATUSES = ["DRAFT", "PUBLISHED", "CLOSED"];
@@ -115,6 +117,20 @@ function parseWorkshopInput(body = {}, { partial = false } = {}) {
 
   if (has("endsAt")) data.endsAt = eventPassService.parseEndsAt(body.endsAt);
 
+  if (has("liveRoomEnabled")) {
+    if (typeof body.liveRoomEnabled !== "boolean") throw new BadRequestError("liveRoomEnabled must be true or false");
+    data.liveRoomEnabled = body.liveRoomEnabled;
+  }
+
+  if (has("hostInstructorId")) {
+    if (body.hostInstructorId === null || body.hostInstructorId === "") data.hostInstructorId = null;
+    else {
+      const hostId = Number(body.hostInstructorId);
+      if (!Number.isInteger(hostId) || hostId <= 0) throw new BadRequestError("Choose a valid lecturer to host");
+      data.hostInstructorId = hostId;
+    }
+  }
+
   if (has("keepPublicAfterDate")) {
     if (typeof body.keepPublicAfterDate !== "boolean") {
       throw new BadRequestError("keepPublicAfterDate must be true or false");
@@ -176,6 +192,7 @@ function formatPublicWorkshop(workshop, bookedSlots) {
     isFeatured: workshop.isFeatured,
     /** Online sessions are joined through a personal link, never a public one */
     isOnline: eventPassService.isOnline(workshop),
+    liveRoom: Boolean(workshop.liveRoomEnabled),
     endsAt: workshop.endsAt ?? null,
     posterUrl: posterPath(workshop),
   };
@@ -187,6 +204,8 @@ function formatAdminWorkshop(workshop, bookedSlots) {
     status: workshop.status,
     keepPublicAfterDate: workshop.keepPublicAfterDate,
     joinUrl: workshop.joinUrl,
+    liveRoomEnabled: Boolean(workshop.liveRoomEnabled),
+    hostInstructorId: workshop.hostInstructorId ?? null,
     whatsappGroupUrl: workshop.whatsappGroupUrl ?? null,
     posterImageKey: workshop.posterImageKey,
     createdBy: workshop.createdBy,
@@ -213,7 +232,17 @@ function formatBooking(booking, bookedSlots) {
     // The raw join link is only for an LMS student (signed in). A guest from the website joins through the
     // personal session link in their email, which is limited to this session and switches itself off afterwards.
     joinUrl: booking.status === "PAID" && booking.source === "LMS" ? booking.workshop?.joinUrl ?? null : null,
+    /** The latest bank slip sent for it, if any */
+    slip: booking.slips?.[0]
+      ? {
+          status: booking.slips[0].status,
+          uploadedAt: booking.slips[0].uploadedAt,
+          reviewNote: booking.slips[0].status === "REJECTED" ? booking.slips[0].reviewNote : null,
+        }
+      : null,
     hasPass: Boolean(booking.passTokenHash),
+    /** Held in the built-in live classroom: joined from the LMS "Live classes" page */
+    liveRoom: booking.status === "PAID" && Boolean(booking.workshop?.liveRoomEnabled),
     workshop: booking.workshop ? formatPublicWorkshop(booking.workshop, bookedSlots) : undefined,
   };
 }
@@ -232,7 +261,6 @@ function formatAdminBooking(booking, event) {
     phone: booking.phone,
     amount: Number(booking.amount),
     currencyCode: booking.currencyCode,
-    orderId: booking.orderId,
     slotNumber: booking.slotNumber,
     paidAt: booking.paidAt,
     emailSentAt: booking.emailSentAt,
@@ -279,7 +307,7 @@ async function createWorkshop(body, createdBy) {
   eventPassService.assertEndsAfterStart(data.startsAt, data.endsAt);
   const workshop = await workshopRepository.createWorkshop({
     ...data,
-    currencyCode: MPGS.CURRENCY,
+    currencyCode: "LKR",
     status: data.status || "DRAFT",
     createdBy,
   });
@@ -503,7 +531,9 @@ async function createBooking(workshopIdParam, body, { studentId = null } = {}) {
   } else {
     // The registration stands even if the email cannot be sent; the candidate
     // goes straight on to the payment step either way.
-    await sendPaymentRequestEmail(booking);
+    await sendPaymentRequestEmail(booking).catch((err) =>
+      console.error(`[workshop] booking ${booking.bookingId}: payment email failed:`, err.message)
+    );
   }
 
   return formatBooking(booking, await bookedSlotsFor(workshopId));
@@ -532,79 +562,43 @@ async function getBooking(reference, options) {
 }
 
 /**
- * Start (or restart) payment for a booking.
- * @returns {Promise<{sessionId: string, checkoutScriptUrl: string, booking: object}>}
+ * The LMS login of a workshop candidate: their existing student account, or a new one (no
+ * course enrollments) whose password goes in the confirmation email. Returns null when the
+ * email belongs to a staff account (admin or lecturer).
  */
-async function startCheckout(reference, body = {}, options) {
-  let booking = await findBookingForCaller(reference, options);
-  const returnUrl = parseReturnUrl(body.returnUrl, { ref: booking.reference });
-
-  // A previous attempt may have been paid even though the candidate never came
-  // back to the site; settle it before charging them again.
-  if (booking.status !== "PAID" && booking.orderId) {
-    booking = await settleWithGateway(booking);
-  }
-  if (booking.status === "PAID") throw new ConflictError("This booking is already paid");
-
-  assertBookable(booking.workshop, await bookedSlotsFor(booking.workshopId));
-  if (await workshopRepository.findPaidBookingByEmail(booking.workshopId, booking.email)) {
-    throw new ConflictError("This email address already has a confirmed slot for this workshop");
-  }
-
-  const orderId = `WS${booking.bookingId}T${Date.now().toString().slice(-10)}`;
-  const { sessionId } = await mpgsService.createCheckoutSession({
-    orderId,
-    amount: Number(booking.amount),
-    currency: booking.currencyCode,
-    description: `Workshop: ${booking.workshop.title}`,
-    reference: `WORKSHOP-${booking.bookingId}`,
-    returnUrl: returnUrl.toString(),
-    merchantSiteUrl: returnUrl.origin,
-    customer: { email: booking.email, firstName: booking.firstName, lastName: booking.lastName, phone: booking.phone },
-  });
-
-  booking = await workshopRepository.updateBooking(booking.bookingId, { orderId, status: "PENDING" });
-  return {
-    sessionId,
-    checkoutScriptUrl: mpgsService.checkoutScriptUrl(),
-    booking: formatBooking(booking, await bookedSlotsFor(booking.workshopId)),
-  };
-}
-
-/**
- * Called when the candidate comes back from the payment page. Asks the gateway
- * for the order's status and, when paid, confirms the seat.
- */
-async function verifyBooking(reference, options) {
-  let booking = await findBookingForCaller(reference, options);
-  if (booking.status !== "PAID" && booking.orderId) {
-    booking = await settleWithGateway(booking);
-  }
-  return formatBooking(booking, await bookedSlotsFor(booking.workshopId));
-}
-
-/** Bring a booking in line with its gateway order. Returns the updated booking. */
-async function settleWithGateway(booking) {
-  const order = await mpgsService.getOrder(booking.orderId);
-
-  if (order.isPaid) {
-    const amountMatches =
-      order.amount === null ||
-      (Math.abs(order.amount - Number(booking.amount)) < 0.005 &&
-        (!order.currency || order.currency === booking.currencyCode));
-    if (!amountMatches) {
-      console.error(
-        `[workshop] booking ${booking.bookingId}: gateway amount ${order.amount} ${order.currency} does not match ${booking.amount} ${booking.currencyCode}`
-      );
-      return booking;
+async function ensureWorkshopAccount(booking) {
+  const email = booking.email.toLowerCase();
+  const find = () => prisma.user.findFirst({ where: { email: { equals: email, mode: "insensitive" } }, include: { student: true } });
+  let user = await find();
+  let created = null;
+  if (!user) {
+    const password = `Citech@${crypto.randomBytes(3).toString("hex")}${Date.now().toString().slice(-3)}!`;
+    const studentService = require("./student.service");
+    try {
+      user = await prisma.user.create({
+        data: {
+          fullName: [booking.firstName, booking.lastName].filter(Boolean).join(" "),
+          email,
+          phone: booking.phone,
+          passwordHash: await bcrypt.hash(password, 10),
+          role: "STUDENT",
+          status: "ACTIVE",
+          student: { create: { studentCode: await studentService.generateStudentCode(), registrationSource: "WORKSHOP" } },
+        },
+        include: { student: true },
+      });
+      created = { password };
+    } catch (err) {
+      // Someone else created the account at the same moment: use it
+      if (err.code !== "P2002") throw err;
+      user = await find();
     }
-    return completePaidBooking(booking.bookingId);
   }
-
-  if (order.isFailed && booking.status !== "FAILED") {
-    return workshopRepository.updateBooking(booking.bookingId, { status: "FAILED" });
+  if (!user?.student) return null;
+  if (booking.studentId !== user.student.studentId) {
+    await workshopRepository.updateBooking(booking.bookingId, { studentId: user.student.studentId });
   }
-  return booking;
+  return { email: user.email, studentCode: user.student.studentCode, password: created?.password ?? null };
 }
 
 /** Give the booking its seat and send the confirmation (once) */
@@ -617,27 +611,45 @@ async function completePaidBooking(bookingId) {
         `[workshop] workshop ${booking.workshopId} is over capacity: booking ${booking.bookingId} received slot ${booking.slotNumber} of ${booking.workshop.totalSlots}`
       );
     }
-    await sendConfirmationEmail(booking);
+    let account = null;
+    try {
+      account = await ensureWorkshopAccount(booking);
+    } catch (err) {
+      console.error(`[workshop] booking ${booking.bookingId}: could not set up the LMS login:`, err.message);
+    }
+    await sendConfirmationEmail(await workshopRepository.findBookingById(bookingId), { account });
     return workshopRepository.findBookingById(bookingId);
   }
   return booking;
 }
 
 async function sendPaymentRequestEmail(booking) {
-  return emailService.sendWorkshopPaymentRequest({
+  const when = new Date(booking.workshop.startsAt).toLocaleString("en-GB", {
+    timeZone: "Asia/Colombo",
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  return bankTransferEmails.sendPaymentInstructions({
     to: booking.email,
     fullName: [booking.firstName, booking.lastName].filter(Boolean).join(" "),
-    workshopTitle: booking.workshop.title,
-    startsAt: booking.workshop.startsAt,
-    venue: booking.workshop.venue,
+    itemLabel: booking.workshop.title,
+    kindLabel: "Workshop",
+    extraRows: [
+      ["Date", when],
+      ["Venue", booking.workshop.venue],
+    ],
     amount: Number(booking.amount),
     currencyCode: booking.currencyCode,
     reference: booking.reference,
-    payUrl: paymentLink(booking),
+    uploadUrl: paymentLink(booking),
   });
 }
 
-async function sendConfirmationEmail(booking) {
+async function sendConfirmationEmail(booking, { account = null } = {}) {
   const event = booking.workshop;
 
   // A guest from the website has no LMS login: an online session is joined through a personal link
@@ -662,6 +674,9 @@ async function sendConfirmationEmail(booking) {
     joinUrl: booking.source === "LMS" ? event.joinUrl : null,
     passUrl,
     whatsappUrl: event.whatsappGroupUrl || undefined,
+    login: account
+      ? { url: `${FRONTEND_URL.replace(/\/$/, "")}/login`, email: account.email, password: account.password }
+      : null,
   });
   if (result.sent) {
     await workshopRepository.updateBooking(booking.bookingId, { emailSentAt: new Date() });
@@ -735,6 +750,10 @@ module.exports = {
   listStudentWorkshops,
   createBooking,
   getBooking,
-  startCheckout,
-  verifyBooking,
+  findBookingForCaller,
+  completePaidBooking,
+  sendPaymentRequestEmail,
+  paymentLink,
+  bookedSlotsFor,
+  assertBookable,
 };

@@ -124,6 +124,8 @@ const PUBLIC_KEYS = [
   "modules",
   "offer",
   "deliveryOptions",
+  "paymentTypes",
+  "courseCode",
 ].sort();
 
 async function run() {
@@ -137,7 +139,8 @@ async function run() {
     assert.strictEqual(overview.synopsis, "A comprehensive programme.");
     assert.strictEqual(overview.level, "Exam Prep");
     assert.strictEqual(overview.instructor, "Alex Perera");
-    assert.deepStrictEqual(overview.deliveryModes, META.deliveryModes);
+    // Older free-text delivery lines are shown as one class mode: Online, Physical or Hybrid
+    assert.deepStrictEqual(overview.deliveryModes, ["Online"]);
     assert.deepStrictEqual(overview.whoCanApply, META.whoCanApply);
   });
 

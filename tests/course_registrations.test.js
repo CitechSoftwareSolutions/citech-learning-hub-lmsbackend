@@ -1,11 +1,11 @@
 /**
  * STRICT IN-MEMORY UNIT TEST SUITE
- * Website course registrations: the registration form, server-side pricing,
- * re-pricing before payment, payment return URLs and settling with the gateway.
+ * Website course registrations: the registration form, server-side pricing, the
+ * bank-transfer email, and completing a registration once its bank slip is approved.
  *
  * This suite runs 100% IN-MEMORY.
  * ZERO connection to DATABASE_URL / PostgreSQL / Neon.
- * ZERO calls to the MPGS gateway or SMTP.
+ * ZERO calls to SMTP.
  */
 
 const assert = require("assert");
@@ -35,21 +35,18 @@ require.cache[emailModulePath] = {
 const repo = require("../src/repositories/courseRegistration.repository");
 const coursePriceService = require("../src/services/coursePrice.service");
 const studentService = require("../src/services/student.service");
-const mpgsService = require("../src/services/mpgs.service");
 const service = require("../src/services/courseRegistration.service");
 
 const originals = {
   repo: { ...repo },
   price: { ...coursePriceService },
   student: { ...studentService },
-  mpgs: { ...mpgsService },
 };
 
 function restoreStubs() {
   Object.assign(repo, originals.repo);
   Object.assign(coursePriceService, originals.price);
   Object.assign(studentService, originals.student);
-  Object.assign(mpgsService, originals.mpgs);
   sent.length = 0;
 }
 
@@ -152,13 +149,11 @@ async function run() {
     await expectStatus(service.createRegistration({ ...FORM, dob: "not a date" }), 400, "date of birth");
   });
 
-  await test("createRegistration refuses inactive, free, foreign-currency and unoffered options", async () => {
+  await test("createRegistration refuses inactive, free and unoffered options", async () => {
     stubCourse(makeCourse({ status: "DRAFT" }));
     await expectStatus(service.createRegistration(FORM), 404);
     stubCourse(makeCourse({ isFree: true }));
     await expectStatus(service.createRegistration(FORM), 400, "free course");
-    stubCourse(makeCourse({ currencyCode: "GBP" }));
-    await expectStatus(service.createRegistration(FORM), 400, "Online payment");
     stubCourse();
     await expectStatus(service.createRegistration({ ...FORM, feeKey: "PHYSICAL_GROUP" }), 400, "study option");
   });
@@ -188,14 +183,18 @@ async function run() {
     assert.strictEqual(reg.status, "PENDING");
   });
 
-  await test("createRegistration emails a pay-now link to the website", async () => {
+  await test("createRegistration emails the bank transfer details and the slip upload link", async () => {
     stubCourse();
     repo.create = async (data) => makeReg(data);
+    await new Promise((r) => setTimeout(r, 20)); // let earlier tests' background emails finish
+    sent.length = 0;
     await service.createRegistration(FORM);
-    const mail = sent.find((m) => m.name === "sendCourseRegistrationPaymentRequest");
-    assert.ok(mail, "payment request email sent");
-    assert.ok(mail.params.payUrl.endsWith(`/register/summary?id=${REF}`), mail.params.payUrl);
-    assert.strictEqual(mail.params.amount, 15000);
+    await new Promise((r) => setTimeout(r, 20));
+    const mail = sent.find((m) => m.name === "_sendMockExamEmail");
+    assert.ok(mail, "bank transfer email sent");
+    assert.match(mail.params.subject, /bank transfer/i);
+    assert.ok(mail.params.text.includes(`/register/summary?id=${REF}`), "upload link in the email");
+    assert.ok(mail.params.text.includes("LKR 15,000.00"), mail.params.text);
     sent.length = 0;
     await service.createRegistration({ ...FORM, sendPaymentEmail: false });
     assert.strictEqual(sent.length, 0);
@@ -223,60 +222,7 @@ async function run() {
     await expectStatus(service.getRegistration(REF), 404);
   });
 
-  await test("startCheckout only returns to allowed sites", async () => {
-    repo.findByReference = async () => makeReg();
-    await expectStatus(service.startCheckout(REF, { returnUrl: "https://evil.example.com/r" }), 400, "allowed");
-    await expectStatus(service.startCheckout(REF, {}), 400, "returnUrl");
-  });
-
-  await test("startCheckout returns the new price instead of charging when it changed", async () => {
-    repo.findByReference = async () => makeReg();
-    stubCourse(makeCourse(), 12000);
-    let saved;
-    repo.update = async (id, data) => (saved = makeReg({ ...data }));
-    let sessionCreated = false;
-    mpgsService.createCheckoutSession = async () => {
-      sessionCreated = true;
-      return { sessionId: "X" };
-    };
-    const result = await service.startCheckout(REF, { returnUrl: "https://citech.example/register/summary/result" });
-    assert.strictEqual(result.priceChanged, true);
-    assert.strictEqual(result.previousAmount, 15000);
-    assert.strictEqual(result.registration.amount, 12000);
-    assert.strictEqual(saved.amount, 12000);
-    assert.strictEqual(sessionCreated, false);
-  });
-
-  await test("startCheckout creates a gateway session that returns with regId", async () => {
-    repo.findByReference = async () => makeReg();
-    stubCourse();
-    let session;
-    let saved;
-    mpgsService.createCheckoutSession = async (params) => {
-      session = params;
-      return { sessionId: "SESSION1" };
-    };
-    repo.update = async (id, data) => (saved = makeReg({ ...data }));
-    const result = await service.startCheckout(REF, { returnUrl: "https://www.citech.example/register/summary/result" });
-    assert.strictEqual(result.sessionId, "SESSION1");
-    assert.strictEqual(session.amount, 15000);
-    assert.strictEqual(new URL(session.returnUrl).searchParams.get("regId"), REF);
-    assert.ok(/^CR9T\d{10}$/.test(saved.orderId), saved.orderId);
-    assert.ok(saved.checkoutAt instanceof Date);
-  });
-
-  await test("startCheckout refuses a registration that is already paid", async () => {
-    repo.findByReference = async () => makeReg({ status: "PAID" });
-    await expectStatus(
-      service.startCheckout(REF, { returnUrl: "https://citech.example/register/summary/result" }),
-      409,
-      "already paid"
-    );
-  });
-
-  await test("verifyRegistration provisions once and sends the welcome email to a new student", async () => {
-    repo.findByReference = async () => makeReg({ orderId: "CR9T1" });
-    mpgsService.getOrder = async () => ({ status: "CAPTURED", isPaid: true, isFailed: false, amount: 15000, currency: "LKR" });
+  await test("an approved slip provisions once and sends the welcome email to a new student", async () => {
     studentService.generateStudentCode = async () => "STU-2026-0042";
     let provisionArgs;
     repo.completePaid = async (id, args) => {
@@ -288,9 +234,11 @@ async function run() {
         batchName: "Practical Nov Group",
       };
     };
-    const result = await service.verifyRegistration(REF);
-    assert.strictEqual(result.isPaid, true);
-    assert.strictEqual(result.alreadyExists, false);
+    const result = await service.completePaidRegistration(9, { paymentMethod: "Bank Transfer", transactionRef: "SLIP-R1" });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(result.status, "PAID");
+    assert.strictEqual(provisionArgs.paymentMethod, "Bank Transfer");
+    assert.strictEqual(provisionArgs.transactionRef, "SLIP-R1");
     assert.strictEqual(provisionArgs.newAccount.studentCode, "STU-2026-0042");
     assert.ok(provisionArgs.newAccount.passwordHash && provisionArgs.newAccount.passwordHash !== provisionArgs.newAccount.password);
     const welcome = sent.find((m) => m.name === "sendStudentWelcomeEmail");
@@ -299,9 +247,7 @@ async function run() {
     assert.strictEqual(welcome.params.batchName, "Practical Nov Group");
   });
 
-  await test("verifyRegistration tells an existing student the course was added", async () => {
-    repo.findByReference = async () => makeReg({ orderId: "CR9T1" });
-    mpgsService.getOrder = async () => ({ status: "CAPTURED", isPaid: true, isFailed: false, amount: 15000, currency: "LKR" });
+  await test("an approved slip tells an existing student the course was added", async () => {
     studentService.generateStudentCode = async () => "STU-2026-0043";
     repo.completePaid = async () => ({
       registration: makeReg({ status: "PAID", studentId: 5, newAccount: false }),
@@ -309,49 +255,10 @@ async function run() {
       account: { created: false, studentCode: "STU-2026-0001" },
       batchName: null,
     });
-    const result = await service.verifyRegistration(REF);
-    assert.strictEqual(result.alreadyExists, true);
+    await service.completePaidRegistration(9);
+    await new Promise((r) => setTimeout(r, 20));
     assert.ok(sent.find((m) => m.name === "sendCourseRegistrationConfirmation"));
     assert.ok(!sent.find((m) => m.name === "sendStudentWelcomeEmail"));
-  });
-
-  await test("verifyRegistration ignores a paid order whose amount does not match", async () => {
-    repo.findByReference = async () => makeReg({ orderId: "CR9T1" });
-    mpgsService.getOrder = async () => ({ status: "CAPTURED", isPaid: true, isFailed: false, amount: 1, currency: "LKR" });
-    let provisioned = false;
-    repo.completePaid = async () => {
-      provisioned = true;
-    };
-    const originalError = console.error;
-    console.error = () => {};
-    try {
-      const result = await service.verifyRegistration(REF);
-      assert.strictEqual(result.isPaid, false);
-    } finally {
-      console.error = originalError;
-    }
-    assert.strictEqual(provisioned, false);
-  });
-
-  await test("verifyRegistration marks a declined order FAILED and leaves an unpaid one PENDING", async () => {
-    repo.findByReference = async () => makeReg({ orderId: "CR9T1" });
-    repo.update = async (id, data) => makeReg({ orderId: "CR9T1", ...data });
-    mpgsService.getOrder = async () => ({ status: "DECLINED", isPaid: false, isFailed: true });
-    assert.strictEqual((await service.verifyRegistration(REF)).registration.status, "FAILED");
-    mpgsService.getOrder = async () => ({ status: null, isPaid: false, isFailed: false });
-    assert.strictEqual((await service.verifyRegistration(REF)).registration.status, "PENDING");
-  });
-
-  await test("verifyRegistration does not ask the gateway again once paid", async () => {
-    repo.findByReference = async () => makeReg({ status: "PAID", orderId: "CR9T1", studentId: 5, newAccount: true });
-    let asked = false;
-    mpgsService.getOrder = async () => {
-      asked = true;
-      return {};
-    };
-    const result = await service.verifyRegistration(REF);
-    assert.strictEqual(result.isPaid, true);
-    assert.strictEqual(asked, false);
   });
 
   restoreStubs();

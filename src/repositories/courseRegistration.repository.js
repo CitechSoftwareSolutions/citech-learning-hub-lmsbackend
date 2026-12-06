@@ -1,4 +1,5 @@
 const prisma = require("../config/db");
+const { splitFee, scheduleFrom, PLAN_NAMES } = require("../utils/registrationInstallments");
 
 const PAID = "PAID";
 
@@ -9,7 +10,9 @@ const courseSelect = {
   status: true,
   isFree: true,
   currencyCode: true,
+  durationWeeks: true,
   deliveryOptions: { where: { isActive: true }, select: { format: true, mode: true, price: true } },
+  paymentOptions: { where: { isEnabled: true }, select: { paymentType: true } },
 };
 
 async function findCourse(courseId) {
@@ -18,8 +21,10 @@ async function findCourse(courseId) {
 
 const withCourse = { course: { select: courseSelect } };
 
+const latestSlip = { slips: { orderBy: { uploadedAt: "desc" }, take: 1 } };
+
 async function findByReference(reference) {
-  return prisma.courseRegistration.findUnique({ where: { reference }, include: withCourse });
+  return prisma.courseRegistration.findUnique({ where: { reference }, include: { ...withCourse, ...latestSlip } });
 }
 
 async function findById(registrationId) {
@@ -131,7 +136,7 @@ async function findOpenGroupBatch(tx, courseId, now) {
  *
  * @returns {Promise<{registration: object, newlyPaid: boolean, account: {created: boolean, password?: string}|null, batchName: string|null}>}
  */
-async function completePaid(registrationId, { newAccount, lockOfferPrice }) {
+async function completePaid(registrationId, { newAccount, lockOfferPrice, paymentMethod = "BANK_TRANSFER", transactionRef = null }) {
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT registration_id FROM course_registrations WHERE registration_id = ${registrationId} FOR UPDATE`;
     const reg = await tx.courseRegistration.findUnique({ where: { registrationId }, include: withCourse });
@@ -227,21 +232,51 @@ async function completePaid(registrationId, { newAccount, lockOfferPrice }) {
       whatsappUrl = enrollment?.batch?.whatsappGroupUrl || null;
     }
 
-    // 3. The payment
+    // 3. The payment (the whole fee, or the first installment of a plan)
     let payment = null;
     if (enrollment) {
       payment = await tx.payment.create({
         data: {
           enrollmentId: enrollment.enrollmentId,
-          amount: reg.amount,
-          paymentMethod: "ONLINE_CARD",
-          transactionRef: reg.orderId || `WEB-${reg.reference}`,
+          amount: reg.firstPaymentAmount ?? reg.amount,
+          paymentMethod,
+          transactionRef: transactionRef || `WEB-${reg.reference}`,
           status: "SUCCESS",
           paidAt: now,
         },
       });
       if (reg.offerPrice !== null && reg.checkoutAt) {
         await lockOfferPrice(tx, enrollment.enrollmentId, reg.checkoutAt);
+      }
+
+      // An installment plan: the first part is paid now, the rest are due every 30 days. Overdue
+      // parts lock the student's LMS access (paymentAccess.service) until they are paid.
+      if (reg.paymentType && reg.paymentType !== "FULL_PAYMENT") {
+        const parts = scheduleFrom(
+          splitFee({ paymentType: reg.paymentType, total: Number(reg.amount), durationWeeks: reg.course?.durationWeeks }),
+          now
+        );
+        const planFields = {
+          courseId: reg.courseId,
+          planName: PLAN_NAMES[reg.paymentType],
+          totalAmount: reg.amount,
+          numInstallments: parts.length,
+          status: "ACTIVE",
+        };
+        const plan =
+          (await tx.paymentPlan.findFirst({ where: planFields, orderBy: { planId: "asc" } })) ||
+          (await tx.paymentPlan.create({ data: planFields }));
+        await tx.paymentInstallment.createMany({
+          data: parts.map((p) => ({
+            enrollmentId: enrollment.enrollmentId,
+            planId: plan.planId,
+            installmentNo: p.installmentNo,
+            dueDate: p.dueDate,
+            amountDue: p.amount,
+            status: p.installmentNo === 1 ? "PAID" : "UNPAID",
+            paymentId: p.installmentNo === 1 ? payment.paymentId : null,
+          })),
+        });
       }
     }
 

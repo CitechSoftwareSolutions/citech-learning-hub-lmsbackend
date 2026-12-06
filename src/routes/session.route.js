@@ -20,4 +20,12 @@ router.patch(
   sessionController.rescheduleSession
 );
 
+// DELETE /api/sessions/:sessionId - Remove a session that has not started (ADMIN, or a lecturer of the batch)
+router.delete(
+  "/:sessionId",
+  authenticateToken,
+  authorizeRoles("ADMIN", "INSTRUCTOR"),
+  sessionController.deleteSession
+);
+
 module.exports = router;

@@ -1,11 +1,11 @@
 /**
  * STRICT IN-MEMORY UNIT TEST SUITE
- * Physical workshop bookings: workshop validation, seat availability, the booking
- * form, payment return URLs and settling a booking with the payment gateway.
+ * Workshop bookings: workshop validation, seat availability, the booking form and the
+ * bank-transfer email (paid workshops are paid by bank slip, approved by an admin).
  *
  * This suite runs 100% IN-MEMORY.
  * ZERO connection to DATABASE_URL / PostgreSQL / Neon.
- * ZERO calls to the MPGS gateway, SMTP or Cloudflare R2.
+ * ZERO calls to SMTP or Cloudflare R2.
  */
 
 const assert = require("assert");
@@ -27,7 +27,9 @@ require.cache[emailModulePath] = {
       sentEmails.push(params);
       return { sent: true };
     },
-    async sendWorkshopPaymentRequest(params) {
+    // The bank transfer email is built with the shared layout and sent through this
+    _mockExamEmailHtml: () => "<html></html>",
+    async _sendMockExamEmail(params) {
       paymentEmails.push(params);
       return { sent: true };
     },
@@ -35,14 +37,12 @@ require.cache[emailModulePath] = {
 };
 
 const workshopRepository = require("../src/repositories/workshop.repository");
-const mpgsService = require("../src/services/mpgs.service");
 const workshopService = require("../src/services/workshop.service");
 
-const originals = { repo: { ...workshopRepository }, mpgs: { ...mpgsService } };
+const originals = { repo: { ...workshopRepository } };
 
 function restoreStubs() {
   Object.assign(workshopRepository, originals.repo);
-  Object.assign(mpgsService, originals.mpgs);
   sentEmails.length = 0;
   paymentEmails.length = 0;
 }
@@ -140,7 +140,7 @@ async function run() {
     await expectStatus(workshopService.createWorkshop({ ...base, totalSlots: 2.5 }, 1), 400, "slots");
   });
 
-  await test("createWorkshop stores a DRAFT in the gateway currency", async () => {
+  await test("createWorkshop stores a DRAFT in LKR", async () => {
     let saved;
     workshopRepository.createWorkshop = async (data) => (saved = { workshopId: 1, ...data });
     const workshop = await workshopService.createWorkshop(
@@ -228,16 +228,17 @@ async function run() {
     assert.strictEqual(sentEmails.length, 0);
   });
 
-  await test("createBooking emails a pay-now link to the site the candidate registered on", async () => {
+  await test("createBooking emails the bank details and a slip upload link for the site the candidate used", async () => {
     stubWorkshop(makeWorkshop());
     workshopRepository.createBooking = async (data) => makeBooking({ ...data });
     await workshopService.createBooking(7, FORM, { studentId: 12 });
     await workshopService.createBooking(7, FORM);
     assert.strictEqual(paymentEmails.length, 2);
-    assert.ok(paymentEmails[0].payUrl.endsWith(`/student/workshops?pay=${REF}`), paymentEmails[0].payUrl);
-    assert.ok(paymentEmails[1].payUrl.endsWith(`/workshops/booking?ref=${REF}`), paymentEmails[1].payUrl);
-    assert.strictEqual(paymentEmails[0].amount, 30000);
-    assert.strictEqual(paymentEmails[0].venue, "Colombo");
+    assert.ok(paymentEmails[0].text.includes(`/student/workshops?pay=${REF}`), paymentEmails[0].text);
+    assert.ok(paymentEmails[1].text.includes(`/workshops/booking?ref=${REF}`), paymentEmails[1].text);
+    assert.match(paymentEmails[0].subject, /bank transfer/i);
+    assert.ok(paymentEmails[0].text.includes("LKR 30,000.00"));
+    assert.ok(paymentEmails[0].text.includes("Colombo"));
   });
 
   await test("createBooking reuses an unpaid registration instead of adding another", async () => {
@@ -352,114 +353,6 @@ async function run() {
     await expectStatus(workshopService.getBooking("../../etc"), 404);
     const own = await workshopService.getBooking(REF, { studentId: 5 });
     assert.strictEqual(own.reference, REF);
-  });
-
-  // ── Checkout ──────────────────────────────────────────────────────────────
-  await test("startCheckout only returns to allowed sites", async () => {
-    workshopRepository.findBookingByReference = async () => makeBooking();
-    await expectStatus(workshopService.startCheckout(REF, { returnUrl: "https://evil.example.com/r" }), 400, "allowed");
-    await expectStatus(workshopService.startCheckout(REF, {}), 400, "returnUrl");
-  });
-
-  await test("startCheckout creates a gateway session that returns with the booking reference", async () => {
-    workshopRepository.findBookingByReference = async () => makeBooking();
-    stubWorkshop(makeWorkshop());
-    let session;
-    let savedOrderId;
-    mpgsService.createCheckoutSession = async (params) => {
-      session = params;
-      return { sessionId: "SESSION0001" };
-    };
-    workshopRepository.updateBooking = async (id, data) => {
-      savedOrderId = data.orderId;
-      return makeBooking(data);
-    };
-    const result = await workshopService.startCheckout(REF, { returnUrl: "https://citech.example/workshops/booking/result" });
-    assert.strictEqual(result.sessionId, "SESSION0001");
-    assert.strictEqual(session.amount, 30000);
-    assert.strictEqual(session.merchantSiteUrl, "https://citech.example");
-    assert.strictEqual(new URL(session.returnUrl).searchParams.get("ref"), REF);
-    assert.ok(/^WS3T\d{10}$/.test(savedOrderId), savedOrderId);
-    assert.strictEqual(session.orderId, savedOrderId);
-  });
-
-  await test("startCheckout settles an earlier paid order instead of charging again", async () => {
-    workshopRepository.findBookingByReference = async () => makeBooking({ orderId: "WS3T1" });
-    stubWorkshop(makeWorkshop());
-    mpgsService.getOrder = async () => ({ status: "CAPTURED", isPaid: true, isFailed: false, amount: 30000, currency: "LKR" });
-    const paid = makeBooking({ status: "PAID", slotNumber: 2, orderId: "WS3T1" });
-    workshopRepository.confirmBookingPaid = async () => ({ booking: paid, newlyPaid: true });
-    workshopRepository.updateBooking = async () => paid;
-    workshopRepository.findBookingById = async () => paid;
-    let sessionCreated = false;
-    mpgsService.createCheckoutSession = async () => {
-      sessionCreated = true;
-      return { sessionId: "X" };
-    };
-    await expectStatus(
-      workshopService.startCheckout(REF, { returnUrl: "https://lms.citech.example/student/workshop-bookings/result" }),
-      409,
-      "already paid"
-    );
-    assert.strictEqual(sessionCreated, false);
-  });
-
-  // ── Verify ────────────────────────────────────────────────────────────────
-  await test("verifyBooking confirms a captured order and emails once", async () => {
-    workshopRepository.findBookingByReference = async () => makeBooking({ orderId: "WS3T1" });
-    workshopRepository.countPaidBookings = async () => new Map([[7, 1]]);
-    mpgsService.getOrder = async () => ({ status: "CAPTURED", isPaid: true, isFailed: false, amount: 30000, currency: "LKR" });
-    const paid = makeBooking({ status: "PAID", slotNumber: 1, orderId: "WS3T1" });
-    workshopRepository.confirmBookingPaid = async () => ({ booking: paid, newlyPaid: true });
-    workshopRepository.updateBooking = async () => paid;
-    workshopRepository.findBookingById = async () => paid;
-    const booking = await workshopService.verifyBooking(REF);
-    assert.strictEqual(booking.status, "PAID");
-    assert.strictEqual(booking.slotNumber, 1);
-    assert.strictEqual(sentEmails.length, 1);
-  });
-
-  await test("verifyBooking does not email again for an already confirmed booking", async () => {
-    workshopRepository.findBookingByReference = async () => makeBooking({ status: "PAID", slotNumber: 1, orderId: "WS3T1" });
-    workshopRepository.countPaidBookings = async () => new Map();
-    let asked = false;
-    mpgsService.getOrder = async () => {
-      asked = true;
-      return {};
-    };
-    const booking = await workshopService.verifyBooking(REF);
-    assert.strictEqual(booking.status, "PAID");
-    assert.strictEqual(asked, false);
-    assert.strictEqual(sentEmails.length, 0);
-  });
-
-  await test("verifyBooking ignores a paid order whose amount does not match", async () => {
-    workshopRepository.findBookingByReference = async () => makeBooking({ orderId: "WS3T1" });
-    workshopRepository.countPaidBookings = async () => new Map();
-    mpgsService.getOrder = async () => ({ status: "CAPTURED", isPaid: true, isFailed: false, amount: 1, currency: "LKR" });
-    let confirmed = false;
-    workshopRepository.confirmBookingPaid = async () => {
-      confirmed = true;
-    };
-    const originalError = console.error;
-    console.error = () => {};
-    try {
-      const booking = await workshopService.verifyBooking(REF);
-      assert.strictEqual(booking.status, "PENDING");
-    } finally {
-      console.error = originalError;
-    }
-    assert.strictEqual(confirmed, false);
-  });
-
-  await test("verifyBooking marks a declined order FAILED and leaves an unpaid one PENDING", async () => {
-    workshopRepository.findBookingByReference = async () => makeBooking({ orderId: "WS3T1" });
-    workshopRepository.countPaidBookings = async () => new Map();
-    workshopRepository.updateBooking = async (id, data) => makeBooking({ orderId: "WS3T1", ...data });
-    mpgsService.getOrder = async () => ({ status: "DECLINED", isPaid: false, isFailed: true });
-    assert.strictEqual((await workshopService.verifyBooking(REF)).status, "FAILED");
-    mpgsService.getOrder = async () => ({ status: null, isPaid: false, isFailed: false });
-    assert.strictEqual((await workshopService.verifyBooking(REF)).status, "PENDING");
   });
 
   restoreStubs();

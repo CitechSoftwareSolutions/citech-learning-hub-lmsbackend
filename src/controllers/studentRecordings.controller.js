@@ -39,8 +39,29 @@ function studentVisibleWhere(batchIds, now) {
     status: "ACTIVE",
     visibility: "VISIBLE",
     batchId: { in: batchIds },
-    OR: [{ deadlineAt: null }, { deadlineAt: { gt: now } }],
+    AND: [
+      { OR: [{ deadlineAt: null }, { deadlineAt: { gt: now } }] },
+      // An uploaded video appears once it has been processed into encrypted streaming
+      { OR: [{ streamStatus: null }, { streamStatus: "READY" }] },
+    ],
   };
+}
+
+/** The YouTube video id of a youtube.com / youtu.be link, or null */
+function youtubeId(link) {
+  try {
+    const u = new URL(link);
+    const host = u.hostname.replace(/^www\.|^m\./, "");
+    if (host === "youtu.be") return u.pathname.slice(1).split("/")[0] || null;
+    if (host === "youtube.com") {
+      if (u.searchParams.get("v")) return u.searchParams.get("v");
+      const m = u.pathname.match(/^\/(embed|live|shorts)\/([A-Za-z0-9_-]{6,})/);
+      return m ? m[2] : null;
+    }
+  } catch {
+    // not a link
+  }
+  return null;
 }
 
 function formatDuration(seconds) {
@@ -260,8 +281,12 @@ async function getStudentRecordingById(req, res) {
           material_id: material.materialId,
           title: material.title,
           description: material.description,
-          file_url: playbackUrl,
+          file_url: material.streamStatus === "READY" ? "" : playbackUrl,
           vimeo_video_id: material.vimeoVideoId || null,
+          /** Encrypted stream: played with the viewer's token in the Authorization header */
+          stream_url: material.streamStatus === "READY" ? `/api/stream/${material.materialId}/playlist.m3u8` : null,
+          video_link_url: material.videoLinkUrl || null,
+          youtube_video_id: material.videoLinkUrl ? youtubeId(material.videoLinkUrl) : null,
           thumbnail_url: material.thumbnailUrl,
           duration_secs: material.durationSecs || 0,
           module_id: material.moduleId,

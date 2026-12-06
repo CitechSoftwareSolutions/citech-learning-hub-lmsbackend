@@ -2,6 +2,7 @@ const express = require("express");
 const multer = require("multer");
 const materialController = require("../controllers/material.controller");
 const { authenticateToken, authorizeRoles } = require("../middleware/auth.middleware");
+const { scopeList, requireTaughtBodyBatches, requireTaughtMaterial } = require("../middleware/lecturerScope.middleware");
 const env = require("../config/env");
 
 const router = express.Router();
@@ -63,62 +64,70 @@ function handleUploadArray(req, res, next) {
   });
 }
 
-// POST /api/materials/bulk - Authenticated, ADMIN-only (LMS-MAT-02 Bulk)
+// POST /api/materials/bulk - ADMIN, or a lecturer for their own batches (LMS-MAT-02 Bulk)
 router.post(
   "/bulk",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  authorizeRoles("ADMIN", "INSTRUCTOR"),
   handleUploadArray,
+  requireTaughtBodyBatches({ required: true }),
   materialController.createMaterialsBulk
 );
 
-// POST /api/materials - Authenticated, ADMIN-only (LMS-MAT-02)
+// POST /api/materials - ADMIN, or a lecturer for their own batches (LMS-MAT-02)
 router.post(
   "/",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  authorizeRoles("ADMIN", "INSTRUCTOR"),
   handleUpload,
+  requireTaughtBodyBatches({ required: true }),
   materialController.createMaterial
 );
 
-// GET /api/materials - Authenticated, ADMIN-only (LMS-MAT-03)
+// GET /api/materials - ADMIN, or a lecturer for their own batches (LMS-MAT-03)
 router.get(
   "/",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  authorizeRoles("ADMIN", "INSTRUCTOR"),
+  scopeList(),
   materialController.getMaterials
 );
 
-// GET /api/materials/:materialId/download - Authenticated, ADMIN-only (LMS-MAT-03)
+// GET /api/materials/:materialId/download - ADMIN, or a lecturer for their own batches (LMS-MAT-03)
 router.get(
   "/:materialId/download",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  authorizeRoles("ADMIN", "INSTRUCTOR"),
+  requireTaughtMaterial("materialId"),
   materialController.downloadMaterial
 );
 
-// GET /api/materials/:materialId - Authenticated, ADMIN-only (LMS-MAT-03)
+// GET /api/materials/:materialId - ADMIN, or a lecturer for their own batches (LMS-MAT-03)
 router.get(
   "/:materialId",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  authorizeRoles("ADMIN", "INSTRUCTOR"),
+  requireTaughtMaterial("materialId"),
   materialController.getMaterialById
 );
 
-// PATCH /api/materials/:materialId - Authenticated, ADMIN-only (LMS-MAT-04)
+// PATCH /api/materials/:materialId - ADMIN, or a lecturer for their own batches (LMS-MAT-04)
 router.patch(
   "/:materialId",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  authorizeRoles("ADMIN", "INSTRUCTOR"),
   handleUpload,
+  requireTaughtMaterial("materialId"),
+  requireTaughtBodyBatches(),
   materialController.updateMaterial
 );
 
-// DELETE /api/materials/:materialId - Authenticated, ADMIN-only (LMS-MAT-05)
+// DELETE /api/materials/:materialId - ADMIN, or a lecturer for their own batches (LMS-MAT-05)
 router.delete(
   "/:materialId",
   authenticateToken,
-  authorizeRoles("ADMIN"),
+  authorizeRoles("ADMIN", "INSTRUCTOR"),
+  requireTaughtMaterial("materialId"),
   materialController.deleteMaterial
 );
 

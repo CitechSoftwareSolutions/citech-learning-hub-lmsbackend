@@ -593,6 +593,7 @@ async function getPublicCatalogueCourses({ courseId } = {}) {
     select: {
       courseId: true,
       courseName: true,
+      courseCode: true,
       description: true,
       durationWeeks: true,
       currencyCode: true,
@@ -610,9 +611,14 @@ async function getPublicCatalogueCourses({ courseId } = {}) {
           startsAt: true,
           endsAt: true,
           cancelledAt: true,
+          offerType: true,
+          seatLimit: true,
+          fullPaymentOnly: true,
+          _count: { select: { enrollments: { where: { priceLockedAt: { not: null } } } } },
           prices: { select: { format: true, mode: true, offerPrice: true } },
         },
       },
+      paymentOptions: { select: { paymentType: true, isEnabled: true } },
       modules: {
         where: { status: "ACTIVE" },
         orderBy: { moduleOrder: "asc" },

@@ -7,7 +7,10 @@ const { JWT_ACCESS_SECRET, FRONTEND_URL } = require("../config/env");
 const { generateTokenPair, verifyRefreshToken } = require("../middleware/auth.middleware");
 const { isValidEmail, normalizeEmail, isNonEmptyString, isValidJwtFormat } = require("../utils/validation.util");
 
-// In-memory active role session tracker (enforces at most 1 ADMIN and 1 STUDENT active session concurrently across browsers)
+// In-memory tracker of each account's current session, keyed by user id. One session per
+// ACCOUNT at a time (the database's currentSessionId is the source of truth). It used to be
+// keyed by role, which allowed only one signed-in student in the whole system: every new
+// student login signed the previous student out.
 const activeRoleSessions = new Map();
 
 /**
@@ -72,8 +75,8 @@ async function login(inputData) {
   const newSessionId = crypto.randomUUID();
   await authRepository.updateUserActiveSession(user.userId, newSessionId);
 
-  // Set the single active session for this role (Admin or Student)
-  activeRoleSessions.set(user.role, {
+  // Remember this account's single active session
+  activeRoleSessions.set(user.userId, {
     userId: user.userId,
     sessionId: newSessionId,
     loggedInAt: Date.now(),
@@ -147,10 +150,10 @@ async function refreshToken(inputData) {
     throw error;
   }
 
-  // Single session enforcement per role across different browsers/tabs
-  const roleSession = activeRoleSessions.get(user.role);
+  // Single session per account across browsers/tabs
+  const roleSession = activeRoleSessions.get(user.userId);
   if (roleSession && (roleSession.userId !== user.userId || (decoded.sessionId && roleSession.sessionId !== decoded.sessionId))) {
-    const error = new Error("Session has been terminated because another account with this role was logged in.");
+    const error = new Error("Session has been terminated because this account was logged in from another browser or window.");
     error.statusCode = 401;
     throw error;
   }
@@ -211,9 +214,9 @@ async function logout(requestingUser) {
         await authRepository.updateUserActiveSession(requestingUser.userId, null);
       }
       if (requestingUser.role) {
-        const roleSession = activeRoleSessions.get(requestingUser.role);
+        const roleSession = activeRoleSessions.get(requestingUser.userId);
         if (roleSession && roleSession.sessionId === requestingUser.sessionId) {
-          activeRoleSessions.delete(requestingUser.role);
+          activeRoleSessions.delete(requestingUser.userId);
         }
       }
     } catch {
@@ -237,9 +240,9 @@ async function checkSession(requestingUser) {
     return { active: false, reason: "concurrent_session" };
   }
 
-  // Single session enforcement per role across different browsers/tabs
+  // Single session per account across browsers/tabs
   if (requestingUser.role) {
-    const roleSession = activeRoleSessions.get(requestingUser.role);
+    const roleSession = activeRoleSessions.get(requestingUser.userId);
     if (roleSession) {
       if (
         roleSession.userId !== requestingUser.userId ||
@@ -317,8 +320,8 @@ async function firstTimePasswordReset(inputData) {
   const activeSessionId = crypto.randomUUID();
   await authRepository.updateUserActiveSession(user.userId, activeSessionId);
 
-  // Set the single active session for this role (Admin or Student)
-  activeRoleSessions.set(user.role, {
+  // Remember this account's single active session
+  activeRoleSessions.set(user.userId, {
     userId: user.userId,
     sessionId: activeSessionId,
     loggedInAt: Date.now(),

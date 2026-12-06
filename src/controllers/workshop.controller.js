@@ -109,15 +109,7 @@ const getPublicBooking = handle(async (req, res) => {
   res.status(200).json({ success: true, message: "Booking retrieved", data });
 });
 
-const startPublicCheckout = handle(async (req, res) => {
-  const data = await workshopService.startCheckout(req.params.reference, req.body);
-  res.status(200).json({ success: true, message: "Checkout session created", data });
-});
 
-const verifyPublicBooking = handle(async (req, res) => {
-  const data = await workshopService.verifyBooking(req.params.reference);
-  res.status(200).json({ success: true, message: "Booking status checked", data });
-});
 
 const resendPublicPass = handle(async (req, res) => {
   const data = await workshopService.resendPassByReference(req.params.reference);
@@ -141,15 +133,7 @@ const getStudentBooking = handle(async (req, res) => {
   res.status(200).json({ success: true, message: "Booking retrieved", data });
 });
 
-const startStudentCheckout = handle(async (req, res) => {
-  const data = await workshopService.startCheckout(req.params.reference, req.body, studentOptions(req));
-  res.status(200).json({ success: true, message: "Checkout session created", data });
-});
 
-const verifyStudentBooking = handle(async (req, res) => {
-  const data = await workshopService.verifyBooking(req.params.reference, studentOptions(req));
-  res.status(200).json({ success: true, message: "Booking status checked", data });
-});
 
 module.exports = {
   listWorkshops,
@@ -171,11 +155,7 @@ module.exports = {
   redirectToPoster,
   createPublicBooking,
   getPublicBooking,
-  startPublicCheckout,
-  verifyPublicBooking,
   listStudentWorkshops,
   createStudentBooking,
   getStudentBooking,
-  startStudentCheckout,
-  verifyStudentBooking,
 };

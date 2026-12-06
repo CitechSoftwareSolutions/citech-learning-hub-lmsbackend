@@ -35,6 +35,12 @@ const DEFAULT_SYSTEM_SETTINGS = {
     enableReceiptGeneration: true,
     receiptHeader: "CITECH Academy - Official Fee Receipt",
     receiptNotes: "Thank you for your payment. Please retain this receipt for your records.",
+    // Bank transfer: shown to everyone paying (website registrations, workshops, LMS installments)
+    bankName: "",
+    bankBranch: "",
+    bankAccountName: "",
+    bankAccountNumber: "",
+    bankInstructions: "Use your name and the reference shown as the payment reference, then upload a photo or PDF of the slip.",
   },
 };
 

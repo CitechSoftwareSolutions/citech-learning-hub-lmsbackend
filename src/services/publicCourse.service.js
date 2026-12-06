@@ -50,6 +50,14 @@ function cleanList(value) {
  * @param {string|null|undefined} description
  * @returns {{synopsis: string, level: string|null, instructor: string|null, deliveryModes: string[], whoCanApply: string[]}}
  */
+/** Online, Physical or Hybrid (older courses saved free text such as "Online access") */
+function classModeOf(lines) {
+  const text = lines.join(" ").toLowerCase();
+  const physical = /(physical|in-person|in person|classroom|on-site|onsite)/.test(text);
+  if (text.includes("hybrid") || (physical && /(online|virtual|zoom)/.test(text))) return "Hybrid";
+  return physical ? "Physical" : "Online";
+}
+
 function parseCourseOverview(description) {
   const overview = { synopsis: "", level: null, instructor: null, deliveryModes: [], whoCanApply: [] };
   if (!description) return overview;
@@ -69,7 +77,8 @@ function parseCourseOverview(description) {
 
   overview.level = cleanText(meta.level, MAX_SHORT_TEXT_LENGTH);
   overview.instructor = cleanText(meta.instructor, MAX_SHORT_TEXT_LENGTH);
-  overview.deliveryModes = cleanList(meta.deliveryModes);
+  const modes = cleanList(meta.deliveryModes);
+  overview.deliveryModes = modes.length ? [classModeOf(modes)] : [];
   overview.whoCanApply = cleanList(meta.whoCanApply);
   return overview;
 }
@@ -115,8 +124,27 @@ function toPublicCatalogueCourse(course, now = new Date()) {
     createdAt: course.createdAt,
     modules: course.modules.map((m) => ({ moduleName: m.moduleName, moduleOrder: m.moduleOrder })),
     // The running limited-time offer, shown only when it lowers at least one price
-    offer: offerApplies ? { label: offer.label, startsAt: offer.startsAt, endsAt: offerEffectiveEnd(offer) } : null,
+    offer: offerApplies
+      ? {
+          label: offer.label,
+          startsAt: offer.startsAt,
+          endsAt: offerEffectiveEnd(offer),
+          offerType: offer.offerType || "EARLY_BIRD",
+          /** Seats left on a seat-limited offer */
+          seatsLeft:
+            offer.offerType === "SEAT_LIMITED" && offer.seatLimit
+              ? Math.max(0, offer.seatLimit - (offer._count?.enrollments ?? 0))
+              : null,
+          /** The offer price is for paying the whole fee at once; installment plans pay the main price */
+          fullPaymentOnly: offer.fullPaymentOnly !== false,
+        }
+      : null,
     deliveryOptions,
+    /** How the fee can be paid: FULL_PAYMENT, TWO_INSTALLMENTS, MONTHLY (full payment is always allowed) */
+    paymentTypes: course.isFree
+      ? []
+      : ["FULL_PAYMENT", ...(course.paymentOptions || []).filter((o) => o.isEnabled && o.paymentType !== "FULL_PAYMENT").map((o) => o.paymentType)],
+    courseCode: course.courseCode ?? null,
   };
 }
 

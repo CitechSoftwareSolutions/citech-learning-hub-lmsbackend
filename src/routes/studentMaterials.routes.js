@@ -23,6 +23,8 @@ router.get(
   studentMaterialController.downloadMaterial
 );
 
+router.get("/materials/:materialId/view", authenticateToken, studentMaterialController.viewMaterial);
+
 router.post(
   "/materials/:materialId/opened",
   authenticateToken,

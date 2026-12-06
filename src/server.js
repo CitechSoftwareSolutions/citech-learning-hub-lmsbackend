@@ -10,6 +10,8 @@ const app = require("./app");
 const { PORT } = require("./config/env");
 
 const server = app.listen(PORT, () => {
+  // Carry on processing recordings that were interrupted by a restart
+  require("./services/recordingStream.service").resumeInterrupted();
   console.log(`🚀 CITECH LMS Backend server running on http://localhost:${PORT}`);
 });
 

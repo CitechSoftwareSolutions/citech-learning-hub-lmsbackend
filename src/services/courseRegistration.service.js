@@ -3,10 +3,10 @@ const bcrypt = require("bcryptjs");
 const courseRegistrationRepository = require("../repositories/courseRegistration.repository");
 const coursePriceService = require("./coursePrice.service");
 const studentService = require("./student.service");
-const mpgsService = require("./mpgs.service");
 const emailService = require("./email.service");
-const { parseReturnUrl } = require("../utils/paymentReturn");
-const { MPGS, FRONTEND_URL, WEBSITE_URL, REGISTRATION_NOTIFY_EMAIL } = require("../config/env");
+const bankTransferEmails = require("./bankTransferEmails.service");
+const { FRONTEND_URL, WEBSITE_URL, REGISTRATION_NOTIFY_EMAIL } = require("../config/env");
+const { PAYMENT_TYPES, PLAN_NAMES, splitFee } = require("../utils/registrationInstallments");
 const { BadRequestError, NotFoundError, ConflictError } = require("../utils/errors");
 
 /**
@@ -14,13 +14,13 @@ const { BadRequestError, NotFoundError, ConflictError } = require("../utils/erro
  * website never touches the LMS database.
  *
  *   1. createRegistration - the website's registration form; PENDING, priced from
- *                           the course (offer price while one runs). A "pay now"
- *                           link is emailed so the candidate can pay later.
- *   2. startCheckout      - re-prices (an offer may have ended), then starts a
- *                           Commercial Bank (MPGS) hosted checkout.
- *   3. verifyRegistration - asks the gateway for the order; once paid the LMS
- *                           account is created or linked, the student enrolled,
- *                           the payment recorded and the emails sent.
+ *                           the course (offer price while one runs). The bank
+ *                           transfer details and an upload link are emailed.
+ *   2. The candidate pays by bank transfer and uploads the slip
+ *      (registrationSlip.service); an admin reviews it in Bank Slips.
+ *   3. completePaidRegistration - on approval the LMS account is created or
+ *                           linked, the student enrolled, the payment recorded
+ *                           and the emails sent.
  */
 
 const FORMAT_LABELS = { ONLINE: "Online", PHYSICAL: "Physical" };
@@ -95,14 +95,21 @@ function parseForm(body) {
  * The price of one study option of a course, right now. Throws when the course
  * cannot be bought online.
  */
-async function quote(course, option) {
+/** FULL_PAYMENT, or an installment plan the course allows */
+function parsePaymentType(value, course) {
+  const type = value ? String(value).toUpperCase() : "FULL_PAYMENT";
+  if (!PAYMENT_TYPES.includes(type)) throw new BadRequestError("Choose how you will pay: full fee, 2 installments or monthly");
+  if (type !== "FULL_PAYMENT" && !(course?.paymentOptions || []).some((o) => o.paymentType === type)) {
+    throw new BadRequestError("This course does not offer that payment plan");
+  }
+  return type;
+}
+
+async function quote(course, option, paymentType = "FULL_PAYMENT") {
   if (!course || course.status !== "ACTIVE") {
     throw new NotFoundError("This course is no longer open for registration");
   }
   if (course.isFree) throw new BadRequestError("This is a free course and needs no registration here");
-  if ((course.currencyCode || "").toUpperCase() !== MPGS.CURRENCY) {
-    throw new BadRequestError("Online payment isn't available for this course. Please contact us to enroll.");
-  }
   const offered = course.deliveryOptions.some((o) => o.format === option.format && o.mode === option.mode);
   if (!offered) {
     throw new BadRequestError("Please select a study option this course offers");
@@ -111,12 +118,16 @@ async function quote(course, option) {
   const result = await coursePriceService.quoteForEnrollment({
     courseId: course.courseId,
     team: `${option.format}_${option.mode}`,
+    paymentType,
   });
   if (!(result.price > 0)) {
     throw new BadRequestError("This study option has no price set. Please contact us to enroll.");
   }
+  const amount = Math.round(result.price * 100) / 100;
   return {
-    amount: Math.round(result.price * 100) / 100,
+    amount,
+    paymentType,
+    firstPaymentAmount: splitFee({ paymentType, total: amount, durationWeeks: course.durationWeeks })[0].amount,
     listPrice: result.fields.listPrice ?? null,
     offerPrice: result.fields.offerPrice ?? null,
     courseOfferId: result.fields.courseOfferId ?? null,
@@ -154,8 +165,21 @@ function formatRegistration(reg) {
     phone: reg.phone,
     amount: Number(reg.amount),
     currencyCode: reg.currencyCode,
-    orderId: reg.orderId,
     paidAt: reg.paidAt,
+    paymentType: reg.paymentType || "FULL_PAYMENT",
+    paymentPlanName: PLAN_NAMES[reg.paymentType || "FULL_PAYMENT"],
+    /** Due now: the whole fee, or the first installment */
+    amountDueNow: Number(reg.firstPaymentAmount ?? reg.amount),
+    /** The parts of the fee and when each is due after the registration is confirmed */
+    installments: splitFee({ paymentType: reg.paymentType || "FULL_PAYMENT", total: Number(reg.amount), durationWeeks: reg.course?.durationWeeks }),
+    /** The latest bank slip sent for it, if any */
+    slip: reg.slips?.[0]
+      ? {
+          status: reg.slips[0].status,
+          uploadedAt: reg.slips[0].uploadedAt,
+          reviewNote: reg.slips[0].status === "REJECTED" ? reg.slips[0].reviewNote : null,
+        }
+      : null,
     createdAt: reg.createdAt,
     // Only meaningful once paid: whether payment created a new LMS login
     newAccount: reg.newAccount,
@@ -208,7 +232,7 @@ async function createRegistration(body = {}, { websiteUserId = null } = {}) {
   const form = parseForm(body);
 
   const course = await courseRegistrationRepository.findCourse(courseId);
-  const price = await quote(course, option);
+  const price = await quote(course, option, parsePaymentType(body.paymentType, course));
 
   if (await courseRegistrationRepository.isEmailEnrolledInCourse(form.email, courseId)) {
     throw new ConflictError("You are already enrolled in this course. Please sign in to the LMS.");
@@ -237,14 +261,18 @@ async function createRegistration(body = {}, { websiteUserId = null } = {}) {
     : await courseRegistrationRepository.create({ ...fields, courseId });
 
   if (body.sendPaymentEmail !== false) {
-    deliverInBackground("payment request", () => emailService.sendCourseRegistrationPaymentRequest({
+    deliverInBackground("bank transfer instructions", () => bankTransferEmails.sendPaymentInstructions({
       to: reg.email,
       fullName: [reg.firstName, reg.lastName].filter(Boolean).join(" "),
-      courseLabel: courseLabel(reg),
-      amount: Number(reg.amount),
+      itemLabel: courseLabel(reg),
+      kindLabel: "Course",
+      amount: Number(reg.firstPaymentAmount ?? reg.amount),
+      extraRows: reg.paymentType && reg.paymentType !== "FULL_PAYMENT"
+        ? [["Payment plan", `${PLAN_NAMES[reg.paymentType]} (total ${reg.currencyCode} ${Number(reg.amount).toLocaleString("en-US")})`]]
+        : [],
       currencyCode: reg.currencyCode,
       reference: reg.reference,
-      payUrl: payLink(reg),
+      uploadUrl: payLink(reg),
     }));
   }
 
@@ -255,88 +283,8 @@ async function getRegistration(reference) {
   return formatRegistration(await findOrThrow(reference));
 }
 
-/**
- * Start (or restart) payment. When the price changed since registering (an
- * offer ended or started) the new amount is saved and returned instead, so the
- * candidate can review it first.
- * @returns {Promise<{priceChanged: true, previousAmount: number, registration: object}
- *   | {sessionId: string, checkoutScriptUrl: string, registration: object}>}
- */
-async function startCheckout(reference, body = {}) {
-  let reg = await findOrThrow(reference);
-  const returnUrl = parseReturnUrl(body.returnUrl, { regId: reg.reference });
-
-  // An earlier attempt may have been paid without the candidate coming back
-  if (reg.status !== "PAID" && reg.orderId) reg = await settleWithGateway(reg);
-  if (reg.status === "PAID") throw new ConflictError("This registration is already paid");
-
-  const price = await quote(reg.course, { format: reg.format, mode: reg.mode });
-  if (Math.abs(price.amount - Number(reg.amount)) >= 0.005) {
-    const previousAmount = Number(reg.amount);
-    reg = await courseRegistrationRepository.update(reg.registrationId, price);
-    return { priceChanged: true, previousAmount, registration: formatRegistration(reg) };
-  }
-
-  const orderId = `CR${reg.registrationId}T${Date.now().toString().slice(-10)}`;
-  const { sessionId } = await mpgsService.createCheckoutSession({
-    orderId,
-    amount: Number(reg.amount),
-    currency: reg.currencyCode,
-    description: courseLabel(reg),
-    reference: `COURSE-${reg.registrationId}`,
-    returnUrl: returnUrl.toString(),
-    merchantSiteUrl: returnUrl.origin,
-    customer: { email: reg.email, firstName: reg.firstName, lastName: reg.lastName, phone: reg.phone },
-  });
-
-  reg = await courseRegistrationRepository.update(reg.registrationId, {
-    orderId,
-    checkoutAt: new Date(),
-    status: "PENDING",
-  });
-  return { sessionId, checkoutScriptUrl: mpgsService.checkoutScriptUrl(), registration: formatRegistration(reg) };
-}
-
-/**
- * Called when the candidate comes back from the payment page.
- * @returns {Promise<{registration: object, isPaid: boolean, alreadyExists: boolean}>}
- */
-async function verifyRegistration(reference) {
-  let reg = await findOrThrow(reference);
-  if (reg.status !== "PAID" && reg.orderId) reg = await settleWithGateway(reg);
-  const isPaid = reg.status === "PAID";
-  return {
-    registration: formatRegistration(reg),
-    isPaid,
-    // Paid into an LMS account that existed before: no new credentials were sent
-    alreadyExists: isPaid && !reg.newAccount && reg.studentId !== null,
-  };
-}
-
-async function settleWithGateway(reg) {
-  const order = await mpgsService.getOrder(reg.orderId);
-
-  if (order.isPaid) {
-    const amountMatches =
-      order.amount === null ||
-      (Math.abs(order.amount - Number(reg.amount)) < 0.005 && (!order.currency || order.currency === reg.currencyCode));
-    if (!amountMatches) {
-      console.error(
-        `[course-registration] ${reg.registrationId}: gateway amount ${order.amount} ${order.currency} does not match ${reg.amount} ${reg.currencyCode}`
-      );
-      return reg;
-    }
-    return completePaidRegistration(reg.registrationId);
-  }
-
-  if (order.isFailed && reg.status !== "FAILED") {
-    return courseRegistrationRepository.update(reg.registrationId, { status: "FAILED" });
-  }
-  return reg;
-}
-
 /** Provision the LMS side of a paid registration and send the emails (once) */
-async function completePaidRegistration(registrationId) {
+async function completePaidRegistration(registrationId, { paymentMethod = "BANK_TRANSFER", transactionRef = null } = {}) {
   // Prepared before the transaction: only used when no LMS account exists yet
   const password = `Citech@${crypto.randomBytes(3).toString("hex")}${Date.now().toString().slice(-3)}!`;
   const newAccount = {
@@ -347,7 +295,7 @@ async function completePaidRegistration(registrationId) {
 
   const { registration, newlyPaid, account, batchName, whatsappUrl } = await courseRegistrationRepository.completePaid(
     registrationId,
-    { newAccount, lockOfferPrice: coursePriceService.lockOfferPrice }
+    { newAccount, lockOfferPrice: coursePriceService.lockOfferPrice, paymentMethod, transactionRef }
   );
   if (!newlyPaid) return registration;
 
@@ -434,8 +382,10 @@ async function listForAdmin(query = {}) {
 module.exports = {
   createRegistration,
   getRegistration,
-  startCheckout,
-  verifyRegistration,
+  completePaidRegistration,
+  findOrThrow,
+  courseLabel,
+  payLink,
   listPaidForWebsiteUser,
   listForAdmin,
   // exported for tests

@@ -63,4 +63,15 @@ async function deleteOffer(req, res, next) {
   }
 }
 
-module.exports = { setFeatured, listOffers, createOffer, updateOffer, endOffer, deleteOffer };
+/** POST /api/courses/:courseId/offers/:offerId/reuse (admin) */
+async function reuseOffer(req, res, next) {
+  try {
+    const data = await courseOfferService.reuseOffer(req.params.courseId, req.params.offerId, req.body, req.user?.userId);
+    return res.status(201).json({ success: true, message: "Offer created from the earlier one", data });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+module.exports = {
+  reuseOffer, setFeatured, listOffers, createOffer, updateOffer, endOffer, deleteOffer };

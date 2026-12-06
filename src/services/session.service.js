@@ -90,13 +90,24 @@ async function generateSchedule(batchIdParam, config) {
     throw error;
   }
 
-  // Check if sessions have already been generated for this batch (duplicate protection)
+  // A batch that already has a schedule can only have its UPCOMING sessions replaced
+  // (replaceUpcoming: true). Sessions that have started or passed are kept as the record of
+  // what was taught, with their attendance; the new schedule continues their numbering.
   const existingSessions = await sessionRepository.getSessionsByBatchId(numericBatchId);
-  if (existingSessions && existingSessions.length > 0) {
-    const error = new Error("Sessions have already been generated for this batch.");
+  const now = new Date();
+  const replaceUpcoming = Boolean(config && config.replaceUpcoming);
+  if (existingSessions && existingSessions.length > 0 && !replaceUpcoming) {
+    const error = new Error(
+      "This batch already has a schedule. Choose to replace its upcoming sessions to change the weekly day and time."
+    );
     error.statusCode = 409;
     throw error;
   }
+  // A session counts as started once its time has come or the lecturer pressed Start
+  const hasStarted = (sess) => Boolean(sess.actualStartAt) || new Date(sess.scheduledStartAt).getTime() <= now.getTime();
+  const keptSessions = existingSessions.filter(hasStarted);
+  const replaced = existingSessions.filter((sess) => !hasStarted(sess));
+  const upcomingIds = replaced.map((sess) => sess.sessionId);
 
   const {
     startDate,
@@ -105,8 +116,14 @@ async function generateSchedule(batchIdParam, config) {
     startTime = "18:00",
     endTime = "20:00",
     timezone = "UTC",
-    liveUrl = null,
   } = config || {};
+  // The Zoom link carries over to the new sessions unless a new one is given
+  let liveUrl = config && config.liveUrl !== undefined ? config.liveUrl : null;
+  if (liveUrl === null && replaceUpcoming) {
+    const counts = new Map();
+    for (const sess of replaced) if (sess.liveUrl) counts.set(sess.liveUrl, (counts.get(sess.liveUrl) || 0) + 1);
+    liveUrl = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  }
 
   if (!startDate || isNaN(new Date(startDate).getTime())) {
     const error = new Error("Valid start date is required");
@@ -166,7 +183,7 @@ async function generateSchedule(batchIdParam, config) {
   }
 
   const sessions = [];
-  let sessionNumber = 1;
+  let sessionNumber = keptSessions.reduce((max, sess) => Math.max(max, sess.sessionNumber), 0) + 1;
 
   for (let week = 0; week < weeks; week++) {
     for (const targetDay of normalizedDays) {
@@ -197,8 +214,23 @@ async function generateSchedule(batchIdParam, config) {
     }
   }
 
-  // Persist newly generated sessions without silent overwrite
-  await sessionRepository.createSessions(sessions);
+  // When replacing, only sessions still ahead are created (never new ones in the past)
+  const toCreate = replaceUpcoming
+    ? sessions
+        .filter((sess) => sess.scheduledStartAt.getTime() > now.getTime())
+        .map((sess, i) => {
+          const number = sessions[0].sessionNumber + i;
+          return { ...sess, sessionNumber: number, title: sess.title.replace(/Lesson \d+$/, `Lesson ${number}`) };
+        })
+    : sessions;
+  if (replaceUpcoming && toCreate.length === 0) {
+    const error = new Error("The new schedule has no sessions in the future. Choose a later start date.");
+    error.statusCode = 400;
+    throw error;
+  }
+
+  if (upcomingIds.length > 0) await sessionRepository.deleteSessionsByIds(upcomingIds);
+  await sessionRepository.createSessions(toCreate);
   return await sessionRepository.getSessionsByBatchId(numericBatchId);
 }
 
@@ -302,7 +334,170 @@ async function rescheduleSession(sessionIdParam, rescheduleData) {
   });
 }
 
+/**
+ * Add one extra session to a batch, outside the generated weekly schedule (e.g. a revision
+ * class). It gets the next session number. A lecturer may only add to batches they teach.
+ * @param {number|string} batchIdParam
+ * @param {object} input { title?, scheduledStartAt, scheduledEndAt, timezone?, liveUrl? }
+ * @param {object} [user] the signed-in user (ADMIN or INSTRUCTOR)
+ */
+async function addExtraSession(batchIdParam, input = {}, user = null) {
+  const numericBatchId = Number(batchIdParam);
+  if (!Number.isInteger(numericBatchId) || numericBatchId <= 0) {
+    const error = new Error("Invalid batch ID");
+    error.statusCode = 400;
+    throw error;
+  }
+  const batch = await batchRepository.getBatchById(numericBatchId);
+  if (!batch) {
+    const error = new Error("Batch not found");
+    error.statusCode = 404;
+    throw error;
+  }
+  await assertCanManageBatch(user, batch);
+
+  const start = new Date(input.scheduledStartAt);
+  const end = new Date(input.scheduledEndAt);
+  if (!input.scheduledStartAt || Number.isNaN(start.getTime()) || !input.scheduledEndAt || Number.isNaN(end.getTime())) {
+    const error = new Error("A valid start and end date and time are required");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (end.getTime() <= start.getTime()) {
+    const error = new Error("The end time must be after the start time");
+    error.statusCode = 400;
+    throw error;
+  }
+  if (end.getTime() - start.getTime() > 12 * 60 * 60 * 1000) {
+    const error = new Error("A session can be at most 12 hours long");
+    error.statusCode = 400;
+    throw error;
+  }
+  let liveUrl = null;
+  if (input.liveUrl) {
+    if (!isValidHttpsUrl(input.liveUrl)) {
+      const error = new Error("liveUrl must be a valid secure HTTPS URL");
+      error.statusCode = 400;
+      throw error;
+    }
+    liveUrl = input.liveUrl.trim();
+  } else {
+    // An extra class of a Zoom batch uses the batch's Zoom link (the latest one set)
+    const withLink = await require("../config/db").courseSession.findFirst({
+      where: { batchId: numericBatchId, liveUrl: { not: null } },
+      orderBy: { scheduledStartAt: "desc" },
+      select: { liveUrl: true },
+    });
+    liveUrl = withLink?.liveUrl ?? null;
+  }
+  const title = typeof input.title === "string" && input.title.trim() ? input.title.trim().slice(0, 200) : "Extra session";
+
+  const existing = await sessionRepository.getSessionsByBatchId(numericBatchId);
+  const nextNumber = existing.reduce((max, sess) => Math.max(max, sess.sessionNumber), 0) + 1;
+
+  await sessionRepository.createSessions([
+    {
+      batchId: numericBatchId,
+      sessionNumber: nextNumber,
+      title,
+      scheduledStartAt: start,
+      scheduledEndAt: end,
+      timezone: typeof input.timezone === "string" && input.timezone ? input.timezone : existing[0]?.timezone || "UTC",
+      liveUrl,
+      status: "SCHEDULED",
+    },
+  ]);
+  return await sessionRepository.getSessionsByBatchId(numericBatchId);
+}
+
+/**
+ * Remove a session that has not started yet (e.g. an extra session added by mistake).
+ * Sessions that have started or passed are kept as a record; cancel or reschedule those instead.
+ */
+async function deleteUpcomingSession(sessionIdParam, user = null, now = new Date()) {
+  const numericSessionId = Number(sessionIdParam);
+  if (!Number.isInteger(numericSessionId) || numericSessionId <= 0) {
+    const error = new Error("Invalid session ID");
+    error.statusCode = 400;
+    throw error;
+  }
+  const existing = await sessionRepository.getSessionById(numericSessionId);
+  if (!existing) {
+    const error = new Error("Session not found");
+    error.statusCode = 404;
+    throw error;
+  }
+  await assertCanManageBatch(user, existing.batch);
+  if (existing.actualStartAt || new Date(existing.scheduledStartAt).getTime() <= now.getTime()) {
+    const error = new Error("Only sessions that have not started yet can be removed");
+    error.statusCode = 409;
+    throw error;
+  }
+  await sessionRepository.deleteSession(numericSessionId);
+  return { sessionId: numericSessionId };
+}
+
+/** Admins manage every batch; a lecturer only the batches (or whole courses) they teach */
+async function assertCanManageBatch(user, batch) {
+  if (!user || user.role === "ADMIN") return;
+  if (user.role === "INSTRUCTOR") {
+    const prisma = require("../config/db");
+    const instructor = await prisma.instructor.findUnique({ where: { userId: user.userId }, select: { instructorId: true } });
+    if (instructor) {
+      const count = await prisma.lecturerAssignment.count({
+        where: {
+          instructorId: instructor.instructorId,
+          OR: [{ batchId: batch.batchId }, { batchId: null, courseId: batch.courseId }],
+        },
+      });
+      if (count > 0) return;
+    }
+  }
+  const error = new Error("You can only manage sessions of batches you teach");
+  error.statusCode = 403;
+  throw error;
+}
+
+/**
+ * Set (or clear, with an empty link) the Zoom link of a batch's classes. scope "upcoming"
+ * changes only classes that have not started; "all" changes every class.
+ */
+async function setBatchZoomLink(batchIdParam, body = {}, now = new Date()) {
+  const numericBatchId = Number(batchIdParam);
+  if (!Number.isInteger(numericBatchId) || numericBatchId <= 0) {
+    const error = new Error("Invalid batch ID");
+    error.statusCode = 400;
+    throw error;
+  }
+  const batch = await batchRepository.getBatchById(numericBatchId);
+  if (!batch) {
+    const error = new Error("Batch not found");
+    error.statusCode = 404;
+    throw error;
+  }
+  const raw = typeof body.liveUrl === "string" ? body.liveUrl.trim() : "";
+  if (raw && !isValidHttpsUrl(raw)) {
+    const error = new Error("Paste the full Zoom link, starting with https://");
+    error.statusCode = 400;
+    throw error;
+  }
+  const scope = body.scope === "all" ? "all" : "upcoming";
+  const prisma = require("../config/db");
+  const result = await prisma.courseSession.updateMany({
+    where: {
+      batchId: numericBatchId,
+      status: { not: "CANCELLED" },
+      ...(scope === "upcoming" ? { actualStartAt: null, scheduledStartAt: { gt: now } } : {}),
+    },
+    data: { liveUrl: raw || null },
+  });
+  return { updated: result.count, liveUrl: raw || null, scope };
+}
+
 module.exports = {
+  setBatchZoomLink,
+  addExtraSession,
+  deleteUpcomingSession,
   isValidHttpsUrl,
   createDateInTimezone,
   generateSchedule,

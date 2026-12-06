@@ -87,6 +87,34 @@ function deriveLegacyPrice(options) {
  * @param {number} [userId] - Authenticated admin user ID
  * @returns {Promise<object>}
  */
+/** Two courses cannot share a reference */
+async function assertCourseCodeFree(code, exceptCourseId = null) {
+  if (!code) return;
+  const prisma = require("../config/db");
+  const clash = await prisma.course.findFirst({
+    where: { courseCode: code, ...(exceptCourseId ? { courseId: { not: exceptCourseId } } : {}) },
+    select: { courseName: true },
+  });
+  if (clash) {
+    const error = new Error(`The reference ${code} is already used by ${clash.courseName}`);
+    error.statusCode = 409;
+    throw error;
+  }
+}
+
+/** A course's short reference (2-10 letters or digits, stored in capitals), or null to clear it */
+function parseCourseCode(value) {
+  if (value === undefined) return undefined;
+  if (value === null || String(value).trim() === "") return null;
+  const code = String(value).trim().toUpperCase();
+  if (!/^[A-Z0-9]{2,10}$/.test(code)) {
+    const error = new Error("The course reference must be 2 to 10 letters or digits, e.g. PF");
+    error.statusCode = 400;
+    throw error;
+  }
+  return code;
+}
+
 async function createCourse(inputData, userId = null) {
   if (!inputData || typeof inputData !== "object") {
     const error = new Error("Request body is required");
@@ -96,6 +124,7 @@ async function createCourse(inputData, userId = null) {
 
   const {
     courseName,
+    courseCode,
     description,
     price,
     durationWeeks,
@@ -452,9 +481,12 @@ async function createCourse(inputData, userId = null) {
     sanitizedOffer = { ...parseOfferInput(inputData.offer, sanitizedDeliveryOptions), createdBy: userId || null };
   }
 
+  await assertCourseCodeFree(parseCourseCode(courseCode));
+
   // 11. Build sanitized payload for repository
   const coursePayload = {
     courseName: normalizedCourseName,
+    courseCode: parseCourseCode(courseCode) ?? null,
     description: normalizedDescription,
     price: numericPrice,
     durationWeeks: normalizedDurationWeeks,
@@ -701,6 +733,7 @@ async function updateCourse(courseIdParam, inputData, userId = null) {
   // 3. Reject immutable / disallowed fields
   const ALLOWED_UPDATE_FIELDS = [
     "courseName",
+    "courseCode",
     "description",
     "price",
     "durationWeeks",
@@ -740,6 +773,10 @@ async function updateCourse(courseIdParam, inputData, userId = null) {
       throw error;
     }
     sanitizedPayload.courseName = inputData.courseName.trim();
+  }
+  if (inputData.courseCode !== undefined) {
+    sanitizedPayload.courseCode = parseCourseCode(inputData.courseCode);
+    await assertCourseCodeFree(sanitizedPayload.courseCode, Number(courseIdParam));
   }
 
   // 5. Validate & Normalize description

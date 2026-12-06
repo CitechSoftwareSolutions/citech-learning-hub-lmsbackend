@@ -106,6 +106,16 @@ async function deleteSessionsByBatchId(batchId) {
   });
 }
 
+/** Delete the given sessions */
+async function deleteSessionsByIds(sessionIds) {
+  return await prisma.courseSession.deleteMany({ where: { sessionId: { in: sessionIds } } });
+}
+
+/** Delete one session */
+async function deleteSession(sessionId) {
+  return await prisma.courseSession.delete({ where: { sessionId } });
+}
+
 module.exports = {
   createSessions,
   getSessionsByBatchId,
@@ -113,4 +123,6 @@ module.exports = {
   updateSession,
   rescheduleSession,
   deleteSessionsByBatchId,
+  deleteSession,
+  deleteSessionsByIds,
 };

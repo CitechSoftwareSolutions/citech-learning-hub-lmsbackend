@@ -1,0 +1,25 @@
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1600px;height:900px;overflow:hidden}
+body{font-family:"Avenir Next","Helvetica Neue",Arial,sans-serif;position:relative;-webkit-font-smoothing:antialiased}
+.dots{position:absolute;inset:0;background-image:radial-gradient(var(--dot) 1.6px,transparent 1.6px);background-size:34px 34px;opacity:.55}
+.glow{position:absolute;border-radius:50%;filter:blur(10px)}
+/* The top ~22% stays clear: website cards float badges over it */
+.left{position:absolute;left:96px;top:232px;width:860px}
+.eyebrow{font-family:"SF Mono",Menlo,monospace;font-size:30px;letter-spacing:.5px;color:var(--accent);margin-bottom:22px}
+h1{font-weight:800;line-height:.92;letter-spacing:-2px;color:var(--title)}
+h1 .l1{display:block;font-size:118px}
+h1 .l2{display:block;font-size:118px;color:transparent;-webkit-text-stroke:3px var(--title)}
+.tag{margin-top:24px;font-size:30px;line-height:1.35;color:var(--muted);max-width:760px}
+.chips{display:flex;flex-wrap:nowrap;gap:14px;margin-top:30px;max-width:840px}
+.chip{display:flex;align-items:center;gap:10px;padding:12px 20px;border-radius:14px;background:var(--chipbg);border:1.5px solid var(--chipline);color:var(--chiptext);font-size:24px;font-weight:600}
+.chip b{font-family:"SF Mono",Menlo,monospace;color:var(--accent);font-weight:700}
+.brand{position:absolute;left:96px;bottom:64px;display:flex;align-items:center;gap:16px}
+.brand .logo{width:64px;height:64px;border-radius:16px;background:#fff;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 20px rgba(0,0,0,.25)}
+.brand .logo img{width:50px;height:50px}
+.brand .name{font-size:26px;font-weight:800;color:var(--title);letter-spacing:.5px}
+.brand .name small{display:block;font-size:17px;font-weight:600;color:var(--muted);letter-spacing:2px;text-transform:uppercase}
+.badge{position:absolute;right:96px;top:150px;width:200px;height:200px;border-radius:50%;background:var(--accent);display:flex;flex-direction:column;align-items:center;justify-content:center;transform:rotate(-8deg);box-shadow:0 18px 40px rgba(0,0,0,.3);z-index:3}
+.badge .n{font-size:96px;font-weight:900;line-height:.9;color:var(--badgetext)}
+.badge .w{font-size:24px;font-weight:900;letter-spacing:5px;color:var(--badgetext)}
+.art{position:absolute;right:80px;bottom:70px;width:620px;height:560px;z-index:2}
+.meta{position:absolute;right:96px;bottom:40px;font-size:20px;font-weight:700;letter-spacing:3px;text-transform:uppercase;color:var(--muted);z-index:4}

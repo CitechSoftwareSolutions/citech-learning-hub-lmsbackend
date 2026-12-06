@@ -1247,22 +1247,34 @@ CITECH Academy
    * @param {string|null} [params.joinUrl]
    * @returns {Promise<{ sent: boolean, messageId?: string, previewUrl?: string, error?: string }>}
    */
-  async sendWorkshopBookingConfirmation({ to, fullName, workshopTitle, slotNumber, startsAt, venue, amount, currencyCode, reference, joinUrl, passUrl, whatsappUrl }) {
+  async sendWorkshopBookingConfirmation({ to, fullName, workshopTitle, slotNumber, startsAt, venue, amount, currencyCode, reference, joinUrl, passUrl, whatsappUrl, login = null }) {
     const { dateText, timeText, amountText } = this._mockExamFacts({ examDate: startsAt, amount, currencyCode });
     const subject = `Workshop Booking Confirmed - Seat ${slotNumber} - ${workshopTitle}`;
+    const free = Number(amount) === 0;
+    // Their LMS login: the workshop, its link and the courses on offer are in the student portal
+    const loginRows = login
+      ? [
+          ["LMS login", escapeHtml(login.email)],
+          ...(login.password ? [["Password", `<span style="font-family: monospace;">${escapeHtml(login.password)}</span>`, true]] : []),
+        ]
+      : [];
+    const loginText = login
+      ? `\nYour LMS login: ${login.url}\nEmail    : ${login.email}${login.password ? `\nPassword : ${login.password} (please change it after signing in)` : "\n(use your existing password)"}\n`
+      : "";
 
     const html = this._mockExamEmailHtml({
       title: "Workshop Booking Confirmation",
       fullName,
-      introHtml: `Thank you for your payment. Your seat for <strong>${escapeHtml(workshopTitle)}</strong> is confirmed.`,
+      introHtml: `${free ? "Thank you for registering." : "Thank you for your payment."} Your seat for <strong>${escapeHtml(workshopTitle)}</strong> is confirmed.${login ? " You can also sign in to the CITECH LMS to see your workshop and our courses." : ""}`,
       boxTitle: "Your Booking",
       rows: [
         ["Seat number", `#${slotNumber}`, true],
         ["Date", escapeHtml(dateText)],
         ["Time", escapeHtml(timeText)],
         ["Venue", escapeHtml(venue)],
-        ["Amount paid", escapeHtml(amountText)],
+        ...(free ? [] : [["Amount paid", escapeHtml(amountText)]]),
         ["Reference", `<span style="font-family: monospace; font-size: 12px;">${escapeHtml(reference)}</span>`],
+        ...loginRows,
       ],
       // A website guest gets a personal, time-limited session page; an LMS student joins directly
       button: passUrl
@@ -1280,15 +1292,14 @@ CITECH Academy
 
     const text = `Dear ${fullName},
 
-Thank you for your payment. Your seat for ${workshopTitle} is confirmed.
+${free ? "Thank you for registering." : "Thank you for your payment."} Your seat for ${workshopTitle} is confirmed.
 
 Seat number : #${slotNumber}
 Date        : ${dateText}
 Time        : ${timeText}
 Venue       : ${venue}
-Amount paid : ${amountText}
-Reference   : ${reference}
-${passUrl ? `\nOpen your session page: ${passUrl}\n` : joinUrl ? `\nJoin the workshop: ${joinUrl}\n` : ""}${this._whatsappText(whatsappUrl)}
+${free ? "" : `Amount paid : ${amountText}\n`}Reference   : ${reference}
+${loginText}${passUrl ? `\nOpen your session page: ${passUrl}\n` : joinUrl ? `\nJoin the workshop: ${joinUrl}\n` : ""}${this._whatsappText(whatsappUrl)}
 ${passUrl ? "Your personal link is yours alone: it opens this session and nothing else, and it stops working shortly after the session ends. Please do not share it. If you lose this email, open your booking page and ask for the link again." : joinUrl ? "Please keep this email: it holds your seat number and your personal link to join the workshop. Do not share the link." : "Please arrive a little before the start time and keep this email for your records."}
 
 Regards,

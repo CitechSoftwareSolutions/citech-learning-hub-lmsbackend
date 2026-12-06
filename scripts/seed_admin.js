@@ -7,7 +7,11 @@ async function seedAdmin() {
   console.log("--------------------------------------------------");
 
   const adminEmail = process.env.INITIAL_ADMIN_EMAIL || "admin@citech.example";
-  const adminPassword = process.env.INITIAL_ADMIN_PASSWORD || "Admin123!";
+  // No default password: this repository is public, so a built-in default would be known to anyone
+  const adminPassword = process.env.INITIAL_ADMIN_PASSWORD;
+  if (!adminPassword || adminPassword.length < 10) {
+    throw new Error("Set INITIAL_ADMIN_PASSWORD (at least 10 characters) before seeding the admin account.");
+  }
   const adminName = process.env.INITIAL_ADMIN_NAME || "System Administrator";
 
   const passwordHash = await bcrypt.hash(adminPassword, 12);

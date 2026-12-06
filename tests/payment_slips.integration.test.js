@@ -340,13 +340,8 @@ async function main() {
       assert.strictEqual(storedFiles().length, 1);            // the refused file was not kept
     });
 
-    await test("a pending slip is NOT auto-cancelled like an abandoned online checkout, however old it gets", async () => {
-      process.env.PAYMENT_GATEWAY = "sandbox";
+    await test("a pending slip is never cancelled automatically, however old it gets", async () => {
       await prisma.payment.update({ where: { paymentId: slips.i1.paymentId }, data: { paidAt: new Date(Date.now() - 3 * 86400000) } });
-      const online = await rawRequest("POST", `/api/students/${A()}/installments/${seed.inst[1].installmentId}/pay`, { token: a });
-      delete process.env.PAYMENT_GATEWAY;
-      expectStatus(online, 409, "online");
-      assert.match(online.json.message, /awaiting approval/i);
       const again = await upload(A(), a, { installmentId: seed.inst[1].installmentId }, png());
       expectStatus(again, 409, "second slip");
       const p = await prisma.payment.findUnique({ where: { paymentId: slips.i1.paymentId } });
@@ -406,14 +401,6 @@ async function main() {
       assert.strictEqual(await prisma.payment.count(), before.pays + 1);
       assert.strictEqual(storedFiles().length, before.files + 1);
       slips.feeB = [x, y].find((r) => r.status === 201).json.data;
-    });
-
-    await test("an online payment attempt for that course is refused while its slip waits", async () => {
-      process.env.PAYMENT_GATEWAY = "sandbox";
-      const res = await rawRequest("POST", `/api/students/${B()}/enrollments/${seed.e3.enrollmentId}/pay`, { token: b });
-      delete process.env.PAYMENT_GATEWAY;
-      expectStatus(res, 409);
-      assert.match(res.json.message, /awaiting approval/i);
     });
 
     console.log("\n=== Listing & file access ===");
@@ -637,42 +624,6 @@ async function main() {
 
     console.log("\n=== Real-database behaviour of the payment flows ===");
 
-    await test("sandbox online payment of an installment works on the real database (and is idempotent)", async () => {
-      process.env.PAYMENT_GATEWAY = "sandbox";
-      const res = await rawRequest("POST", `/api/students/${A()}/installments/${seed.inst[6].installmentId}/pay`, { token: a });
-      delete process.env.PAYMENT_GATEWAY;
-      expectStatus(res, 201);
-      assert.strictEqual(res.json.data.completed, true);
-      const inst = await prisma.paymentInstallment.findUnique({ where: { installmentId: seed.inst[6].installmentId } });
-      assert.strictEqual(inst.status, "PAID");
-      const p = await prisma.payment.findUnique({ where: { paymentId: res.json.data.paymentId } });
-      assert.strictEqual(p.status, "SUCCESS");
-      assert.strictEqual(p.paymentMethod, "Online");
-      const paymentService = require("../src/services/payment.service");
-      await paymentService.settlePayment(p.paymentId, "SUCCESS");
-      await paymentService.settlePayment(p.paymentId, "FAILED");     // a late contradictory event is ignored
-      assert.strictEqual((await prisma.payment.findUnique({ where: { paymentId: p.paymentId } })).status, "SUCCESS");
-    });
-
-    await test("two simultaneous online fee payments (advisory lock): one wins", async () => {
-      process.env.PAYMENT_GATEWAY = "sandbox";
-      // fresh enrollment for student B with no payments at all
-      const c3 = await prisma.course.create({ data: { courseName: `Slip Course Three ${RUN}`, price: "9000.00", durationWeeks: 4, status: "ACTIVE" } });
-      const b3 = await prisma.batch.create({ data: { courseId: c3.courseId, batchName: `Batch Three ${RUN}`, capacity: 10, accessStatus: "OPEN", status: "ACTIVE" } });
-      const e4 = await prisma.enrollment.create({ data: { studentId: B(), batchId: b3.batchId, accessStatus: "OPEN", status: "ACTIVE" } });
-      const gw = require("../src/services/paymentGateway.service").getGateway();
-      const original = gw.createCheckout;
-      gw.createCheckout = async () => ({ checkoutUrl: "https://pay.example.com/c/x" });   // stays PENDING
-      const [x, y] = await Promise.all([
-        rawRequest("POST", `/api/students/${B()}/enrollments/${e4.enrollmentId}/pay`, { token: b }),
-        rawRequest("POST", `/api/students/${B()}/enrollments/${e4.enrollmentId}/pay`, { token: b }),
-      ]);
-      gw.createCheckout = original;
-      delete process.env.PAYMENT_GATEWAY;
-      assert.deepStrictEqual([x.status, y.status].sort(), [201, 409], `${x.status}/${y.status}`);
-      assert.strictEqual(await prisma.payment.count({ where: { enrollmentId: e4.enrollmentId } }), 1);
-    });
-
     await test("admin summary endpoints agree with the database", async () => {
       const dbCollected = await prisma.payment.aggregate({
         where: { status: "SUCCESS", enrollment: { batch: { courseId: seed.c2.courseId } } },
@@ -682,7 +633,7 @@ async function main() {
       expectStatus(summary, 200);
       assert.strictEqual(summary.json.data.collected.amount, Number(dbCollected._sum.amount));
       assert.strictEqual(summary.json.data.collected.count, dbCollected._count._all);
-      // installments 1,2,3,4 (approved / cash), 5 (race, either way) and 6 (online) - only 5 may still be unpaid
+      // installment 5 (race, either way) and 6 (never paid) may still be unpaid
       const unpaid = await prisma.paymentInstallment.count({ where: { enrollmentId: seed.e2.enrollmentId, status: { not: "PAID" } } });
       const shown = summary.json.data.upcoming.count + summary.json.data.overdue.count;
       assert.strictEqual(shown, unpaid);
@@ -695,7 +646,7 @@ async function main() {
 
       const methods = await rawRequest("GET", "/api/payments/methods", { token: admin });
       const labels = methods.json.data.map((m) => m.label);
-      assert.ok(labels.includes("Bank Transfer") && labels.includes("Online") && labels.includes("Cash"));
+      assert.ok(labels.includes("Bank Transfer") && labels.includes("Cash"));
       assert.ok(methods.json.data.find((m) => m.label === "Bank Transfer").count >= 1);
     });
 

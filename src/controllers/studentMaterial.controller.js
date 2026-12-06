@@ -91,6 +91,25 @@ async function downloadMaterial(req, res) {
 }
 
 /**
+ * GET /api/students/materials/:materialId/view
+ * The file for the LMS viewer. Not a download: no attachment header and no caching.
+ */
+async function viewMaterial(req, res) {
+  try {
+    const { buffer, mimeType } = await studentMaterialService.getViewFile(req);
+    res.set({
+      "Content-Type": mimeType,
+      "Content-Disposition": "inline",
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    return res.send(buffer);
+  } catch (error) {
+    return respondWithError(error, res, "viewing student material");
+  }
+}
+
+/**
  * POST /api/students/materials/:materialId/opened
  * Records that the student opened the material.
  */
@@ -111,5 +130,6 @@ module.exports = {
   listMaterials,
   getMaterial,
   downloadMaterial,
+  viewMaterial,
   markOpened,
 };

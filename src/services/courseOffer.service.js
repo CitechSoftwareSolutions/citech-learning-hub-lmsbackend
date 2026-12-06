@@ -7,8 +7,10 @@ const { BadRequestError, NotFoundError, ConflictError } = require("../utils/erro
  * An offer has a window [startsAt, endsAt) and an offer price per format x mode.
  * Its status is derived from the clock, never stored:
  *   SCHEDULED  starts in the future      -> anything can be edited, or it can be deleted
- *   RUNNING    inside its window         -> only the label and end date can change;
- *                                           students may already have registered at its prices
+ *   RUNNING    inside its window         -> label, end date and prices can change, not the start.
+ *                                           Students who already registered keep the price they got
+ *                                           (each enrollment stores its own copy); new prices apply
+ *                                           to registrations from then on
  *   ENDED      past endsAt or cancelled  -> read-only history
  * A course has at most one offer that is scheduled or running at a time.
  */
@@ -18,6 +20,7 @@ const MODES = ["INDIVIDUAL", "GROUP"];
 const MONEY = /^\d+(\.\d{1,2})?$/;
 const MAX_PRICE = 99999999.99; // Decimal(10, 2)
 const MAX_OFFER_DAYS = 366;
+const OFFER_TYPES = ["EARLY_BIRD", "SEAT_LIMITED"];
 const LABEL_MAX = 60;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -112,13 +115,37 @@ function parseOfferInput(body = {}, deliveryOptions, now = new Date()) {
     startsAt,
     endsAt,
     prices: parseOfferPrices(body.prices, deliveryOptions),
+    ...parseOfferKind(body),
   };
+}
+
+/**
+ * The offer's category: EARLY_BIRD (runs until its end date) or SEAT_LIMITED (also stops once
+ * seatLimit students have paid), and whether only students paying in full get it.
+ */
+function parseOfferKind(body = {}, current = null) {
+  const offerType = body.offerType !== undefined ? String(body.offerType).toUpperCase() : current?.offerType || "EARLY_BIRD";
+  if (!OFFER_TYPES.includes(offerType)) throw new BadRequestError("Offer type must be Early bird or Seat limited");
+  let seatLimit = null;
+  if (offerType === "SEAT_LIMITED") {
+    const raw = body.seatLimit !== undefined ? body.seatLimit : current?.seatLimit;
+    seatLimit = Number(raw);
+    if (!Number.isInteger(seatLimit) || seatLimit < 1 || seatLimit > 10000) {
+      throw new BadRequestError("Enter how many seats the offer has (1 to 10,000)");
+    }
+  }
+  const fullPaymentOnly =
+    body.fullPaymentOnly !== undefined ? body.fullPaymentOnly === true || body.fullPaymentOnly === "true" : current ? current.fullPaymentOnly !== false : true;
+  return { offerType, seatLimit, fullPaymentOnly };
 }
 
 // ── Formatting ──────────────────────────────────────────────────────────────
 
 function offerStatus(offer, now = new Date()) {
   if (offer.cancelledAt) return "ENDED";
+  if (offer.offerType === "SEAT_LIMITED" && offer.seatLimit && (offer.seatsTaken ?? 0) >= offer.seatLimit && now >= offer.startsAt) {
+    return "FULL";
+  }
   if (now < offer.startsAt) return "SCHEDULED";
   if (now < offer.endsAt) return "RUNNING";
   return "ENDED";
@@ -138,6 +165,10 @@ function formatOffer(offer, course, now = new Date()) {
     endsAt: offer.endsAt,
     cancelledAt: offer.cancelledAt,
     status: offerStatus(offer, now),
+    offerType: offer.offerType || "EARLY_BIRD",
+    seatLimit: offer.seatLimit ?? null,
+    seatsTaken: offer.seatsTaken ?? 0,
+    fullPaymentOnly: offer.fullPaymentOnly !== false,
     enrollmentCount: offer._count?.enrollments ?? 0,
     createdAt: offer.createdAt,
     prices: (offer.prices || []).map((p) => {
@@ -207,8 +238,9 @@ async function listOffers(courseIdParam) {
   const courseId = parseId(courseIdParam, "course ID");
   const course = await findCourseOrThrow(courseId);
   const offers = await courseOfferRepository.listOffers(courseId);
+  const seats = await courseOfferRepository.countSeatsTaken(offers.map((o) => o.offerId));
   const now = new Date();
-  return offers.map((offer) => formatOffer(offer, course, now));
+  return offers.map((offer) => formatOffer({ ...offer, seatsTaken: seats.get(offer.offerId) || 0 }, course, now));
 }
 
 /**
@@ -235,7 +267,7 @@ async function createOffer(courseIdParam, body, createdBy) {
 
 /**
  * PATCH /api/courses/:courseId/offers/:offerId
- * Scheduled: everything can change. Running: only label and endsAt.
+ * Scheduled: everything can change. Running: label, endsAt and prices (not startsAt).
  */
 async function updateOffer(courseIdParam, offerIdParam, body = {}) {
   const courseId = parseId(courseIdParam, "course ID");
@@ -260,20 +292,26 @@ async function updateOffer(courseIdParam, offerIdParam, body = {}) {
             body.prices !== undefined
               ? body.prices
               : offer.prices.map((p) => ({ format: p.format, mode: p.mode, offerPrice: p.offerPrice.toString() })),
+          offerType: body.offerType !== undefined ? body.offerType : offer.offerType,
+          seatLimit: body.seatLimit !== undefined ? body.seatLimit : offer.seatLimit,
+          fullPaymentOnly: body.fullPaymentOnly !== undefined ? body.fullPaymentOnly : offer.fullPaymentOnly,
         },
         course.deliveryOptions,
         now
       );
       changes = input;
     } else {
-      // RUNNING: students may have registered at these prices, so they stay as they are
-      if (body.prices !== undefined || body.startsAt !== undefined) {
-        throw new ConflictError(
-          "This offer is running, so its prices and start cannot change. End it and create a new offer instead"
-        );
+      // RUNNING: it has already started, so the start stays. Prices may change: students who
+      // registered keep the offer price stored on their enrollment; new prices apply from now on.
+      if (body.startsAt !== undefined && new Date(body.startsAt).getTime() !== offer.startsAt.getTime()) {
+        throw new ConflictError("This offer is running, so its start cannot change");
       }
       changes = {};
+      if (body.prices !== undefined) changes.prices = parseOfferPrices(body.prices, course.deliveryOptions);
       if (body.label !== undefined) changes.label = parseLabel(body.label);
+      if (body.offerType !== undefined || body.seatLimit !== undefined || body.fullPaymentOnly !== undefined) {
+        Object.assign(changes, parseOfferKind(body, offer));
+      }
       if (body.endsAt !== undefined) {
         const endsAt = parseDateTime(body.endsAt, "Offer end");
         if (endsAt <= now) throw new BadRequestError("The new end must be in the future. To stop it now, end the offer");
@@ -310,6 +348,44 @@ async function endOffer(courseIdParam, offerIdParam) {
   });
 }
 
+/**
+ * POST /api/courses/:courseId/offers/:offerId/reuse { startsAt?, endsAt, label? }
+ * Runs a past (or current) offer again: same category, seat limit, payment rule and prices
+ * (only prices still below the course's main price are kept), with new dates.
+ */
+async function reuseOffer(courseIdParam, offerIdParam, body = {}, createdBy) {
+  const courseId = parseId(courseIdParam, "course ID");
+  const offerId = parseId(offerIdParam, "offer ID");
+
+  return courseOfferRepository.withCourseLock(courseId, async (tx) => {
+    const course = await findCourseOrThrow(courseId, tx);
+    assertCanHaveOffers(course);
+    const source = await findOfferOrThrow(courseId, offerId, tx);
+    const mainPrice = (format, mode) =>
+      Number((course.deliveryOptions || []).find((o) => o.format === format && o.mode === mode && o.isActive !== false)?.price);
+    const prices = source.prices
+      .filter((p) => Number(p.offerPrice) < mainPrice(p.format, p.mode))
+      .map((p) => ({ format: p.format, mode: p.mode, offerPrice: p.offerPrice.toString() }));
+    if (prices.length === 0) {
+      throw new ConflictError("None of this offer's prices are below the course's current prices. Create a new offer instead");
+    }
+    const input = parseOfferInput(
+      {
+        label: body.label !== undefined ? body.label : source.label,
+        startsAt: body.startsAt,
+        endsAt: body.endsAt,
+        prices,
+        offerType: body.offerType !== undefined ? body.offerType : source.offerType,
+        seatLimit: body.seatLimit !== undefined ? body.seatLimit : source.seatLimit,
+        fullPaymentOnly: body.fullPaymentOnly !== undefined ? body.fullPaymentOnly : source.fullPaymentOnly,
+      },
+      course.deliveryOptions
+    );
+    const offer = await createOfferInTransaction(tx, course, input, createdBy);
+    return formatOffer({ ...offer, seatsTaken: 0 }, course);
+  });
+}
+
 /** DELETE /api/courses/:courseId/offers/:offerId  (scheduled offers only) */
 async function deleteOffer(courseIdParam, offerIdParam) {
   const courseId = parseId(courseIdParam, "course ID");
@@ -332,6 +408,7 @@ module.exports = {
   updateOffer,
   endOffer,
   deleteOffer,
+  reuseOffer,
   // Used by course creation and the pricing code
   parseOfferInput,
   createOfferInTransaction,

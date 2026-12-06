@@ -191,24 +191,6 @@ router.delete(
   studentController.deleteStudent
 );
 
-// POST /api/students/:id/installments/:installmentId/pay - A student pays one of their own installments
-router.post(
-  "/:id/installments/:installmentId/pay",
-  authenticateToken,
-  requireStudent,
-  requireSelfOrAdmin("id"),
-  paymentController.payInstallment
-);
-
-// POST /api/students/:id/enrollments/:enrollmentId/pay - A student pays the remaining fee of a course with no installment plan
-router.post(
-  "/:id/enrollments/:enrollmentId/pay",
-  authenticateToken,
-  requireStudent,
-  requireSelfOrAdmin("id"),
-  paymentController.payEnrollment
-);
-
 // POST /api/students/:id/payment-slips - A student uploads a bank slip for an installment or their course fee
 router.post(
   "/:id/payment-slips",

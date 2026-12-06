@@ -184,13 +184,15 @@ const validBody = () => ({
     assert.strictEqual(calls.updated.endsAt.toISOString(), newEnd);
   });
 
-  await test("a running offer's prices cannot change", async () => {
+  await test("a running offer's prices can change (new registrations only)", async () => {
+    const calls = stubRepository({ offer: makeOffer() });
+    await courseOfferService.updateOffer("1", "9", { prices: [{ format: "ONLINE", mode: "GROUP", offerPrice: 70000 }] });
+    assert.strictEqual(Number(calls.updated.prices[0].offerPrice), 70000);
+  });
+
+  await test("a running offer's start cannot change", async () => {
     stubRepository({ offer: makeOffer() });
-    await rejectsWith(
-      courseOfferService.updateOffer("1", "9", { prices: [{ format: "ONLINE", mode: "GROUP", offerPrice: 70000 }] }),
-      409,
-      "End it and create a new offer"
-    );
+    await rejectsWith(courseOfferService.updateOffer("1", "9", { startsAt: iso(DAY) }), 409, "start cannot change");
   });
 
   await test("a running offer cannot be moved to end in the past", async () => {

@@ -120,6 +120,8 @@ function formatMaterial(material, progress, isPaymentLocked) {
       material.materialType === "LINK" || !canDownload
         ? null
         : `/api/students/materials/${material.materialId}/download`,
+    /** PDFs and images open in the LMS viewer, even when download is switched off */
+    viewPath: VIEWABLE_TYPES.includes(material.materialType) && material.fileUrl ? `/api/students/materials/${material.materialId}/view` : null,
     isPaymentLocked,
     module: material.module
       ? {
@@ -396,6 +398,46 @@ async function getDownloadUrl(req) {
   });
 }
 
+/** File types the LMS can show in its own viewer (no download needed) */
+const VIEWABLE_TYPES = ["PDF", "IMAGE"];
+const MAX_VIEW_BYTES = 40 * 1024 * 1024;
+
+/**
+ * The file of a PDF or image material, for the in-LMS viewer. Used for every viewable material,
+ * and the only way to open one whose download is switched off: the bytes go to the signed-in
+ * student's viewer (never a download link), with the same enrollment, expiry and payment checks.
+ *
+ * @returns {Promise<{buffer: Buffer, mimeType: string}>}
+ */
+async function getViewFile(req) {
+  const student = await resolveStudentFromReq(req);
+  if (!student) throw httpError("A student account is required to view materials", 403);
+  const materialId = toPositiveInt(req.params.materialId, "material ID");
+
+  const enrollments = await studentMaterialRepository.accessibleEnrollments(student.studentId);
+  const visibleWhere = studentMaterialRepository.studentVisibleWhere(enrollments, new Date());
+  const material = await studentMaterialRepository.getStudentMaterialById(materialId, visibleWhere);
+  if (!material) throw httpError("Material not found", 404);
+  if (!VIEWABLE_TYPES.includes(material.materialType)) {
+    throw httpError("This kind of file cannot be opened in the LMS", 415);
+  }
+
+  const accessEval = await paymentAccessService.evaluateStudentAccess(student.studentId);
+  const access = paymentAccessService.checkMaterialAccess(material, accessEval);
+  if (!access.isAccessible) {
+    throw httpError("This material is locked because an installment payment is pending. Please settle your installment to unlock.", 403);
+  }
+
+  const key = material.fileUrl ? storageService.extractKeyFromUrl(material.fileUrl) : null;
+  if (!key) throw httpError("Material does not have an associated file", 404);
+  const buffer = await storageService.readBuffer(key);
+  if (buffer.length > MAX_VIEW_BYTES) throw httpError("This file is too large to open in the LMS", 413);
+  return {
+    buffer,
+    mimeType: material.materialType === "PDF" ? "application/pdf" : material.mimeType || "image/png",
+  };
+}
+
 /**
  * Record that a student opened a material.
  *
@@ -448,6 +490,7 @@ async function markOpened(req) {
 }
 
 module.exports = {
+  getViewFile,
   listMaterials,
   getMaterial,
   getDownloadUrl,

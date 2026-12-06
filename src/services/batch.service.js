@@ -1,3 +1,4 @@
+const prisma = require("../config/db");
 const batchRepository = require("../repositories/batch.repository");
 const coursePriceService = require("./coursePrice.service");
 const { normalizeTeam, DEFAULT_STUDENT_TEAM } = require("../config/studentTeams");
@@ -613,6 +614,72 @@ async function updateBatchGroupLink(batchIdParam, inputData) {
 }
 
 /**
+ * Edit a batch after it was created. Only the fields sent are changed; the course cannot
+ * change (its students, materials and payments belong to it).
+ * @param {string|number} batchIdParam
+ * @param {object} inputData { batchName?, batchType?, startDate?, endDate?, capacity?, accessStatus?, status?, whatsappGroupUrl? }
+ * @returns {Promise<object>}
+ */
+async function updateBatchDetails(batchIdParam, inputData = {}) {
+  const batch = await getBatchById(batchIdParam);
+  const fail = (message) => {
+    const error = new Error(message);
+    error.statusCode = 400;
+    throw error;
+  };
+  if (!inputData || typeof inputData !== "object") fail("Request body is required");
+  if (inputData.courseId !== undefined && Number(inputData.courseId) !== batch.courseId) {
+    fail("A batch cannot be moved to another course");
+  }
+
+  const data = {};
+  if (inputData.batchName !== undefined) {
+    if (typeof inputData.batchName !== "string" || !inputData.batchName.trim()) fail("Batch name is required and cannot be empty");
+    data.batchName = inputData.batchName.trim().slice(0, 150);
+  }
+  if (inputData.batchType !== undefined) {
+    const type = String(inputData.batchType || "").trim().toUpperCase();
+    if (!ALLOWED_BATCH_TYPES.includes(type)) fail("batchType must be CORE_THEORY or RAPID_REVISION");
+    data.batchType = type;
+  }
+  const parseDate = (value, label) => {
+    if (value === null || value === "") return null;
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) fail(`${label} must be a valid date`);
+    return date;
+  };
+  if (inputData.startDate !== undefined) data.startDate = parseDate(inputData.startDate, "Start date");
+  if (inputData.endDate !== undefined) data.endDate = parseDate(inputData.endDate, "End date");
+  // A running batch may keep a start date in the past; only the order of the two dates is checked
+  const start = data.startDate !== undefined ? data.startDate : batch.startDate;
+  const end = data.endDate !== undefined ? data.endDate : batch.endDate;
+  if (start && end && new Date(end).getTime() <= new Date(start).getTime()) fail("End date must be after the start date");
+
+  if (inputData.capacity !== undefined) {
+    const capacity = Number(inputData.capacity);
+    if (!Number.isInteger(capacity) || capacity <= 0) fail("Capacity must be a positive whole number");
+    const enrolled = await prisma.enrollment.count({ where: { batchId: batch.batchId, status: { in: ["ACTIVE", "COMPLETED"] } } });
+    if (capacity < enrolled) fail(`Capacity cannot be below the ${enrolled} students already enrolled`);
+    data.capacity = capacity;
+  }
+  if (inputData.accessStatus !== undefined) {
+    const access = String(inputData.accessStatus || "").trim().toUpperCase();
+    if (!ALLOWED_ACCESS_STATUSES.includes(access)) fail(`Invalid access status. Allowed values are: ${ALLOWED_ACCESS_STATUSES.join(", ")}`);
+    data.accessStatus = access;
+  }
+  if (inputData.status !== undefined) {
+    const status = String(inputData.status || "").trim().toUpperCase();
+    if (!ALLOWED_BATCH_STATUSES.includes(status)) fail(`Invalid batch status. Allowed values are: ${ALLOWED_BATCH_STATUSES.join(", ")}`);
+    data.status = status;
+  }
+  if (inputData.whatsappGroupUrl !== undefined) data.whatsappGroupUrl = parseWhatsappGroupUrl(inputData.whatsappGroupUrl);
+
+  if (Object.keys(data).length === 0) fail("Nothing to update");
+  await batchRepository.updateBatch(batch.batchId, data);
+  return await getBatchById(batch.batchId);
+}
+
+/**
  * Email the batch's WhatsApp group link to every student registered in it
  * @param {string|number} batchIdParam
  * @returns {Promise<{total: number, sent: number, failed: number}>}
@@ -681,12 +748,47 @@ async function deleteBatch(batchIdParam) {
   return await batchRepository.deleteBatch(numericBatchId);
 }
 
+const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+
+/**
+ * The next batch name for a course: <course reference>-<start month>-B<nn>, e.g. PF-JAN-B01.
+ * The month comes from the start date (or this month); the number counts that course's batches
+ * already named for that month. Null when the course has no reference.
+ */
+async function suggestBatchName(query = {}) {
+  const prisma = require("../config/db");
+  const courseId = Number(query.courseId);
+  if (!Number.isInteger(courseId) || courseId <= 0) {
+    const error = new Error("Choose a course");
+    error.statusCode = 400;
+    throw error;
+  }
+  const course = await prisma.course.findUnique({ where: { courseId }, select: { courseCode: true } });
+  if (!course) {
+    const error = new Error("Course not found");
+    error.statusCode = 404;
+    throw error;
+  }
+  if (!course.courseCode) return { batchName: null, reason: "This course has no reference yet. Add one on the course form." };
+  const start = query.startDate ? new Date(String(query.startDate)) : new Date();
+  const month = MONTHS[(Number.isNaN(start.getTime()) ? new Date() : start).getMonth()];
+  const prefix = `${course.courseCode}-${month}-B`;
+  const existing = await prisma.batch.findMany({
+    where: { courseId, batchName: { startsWith: prefix } },
+    select: { batchName: true },
+  });
+  const highest = existing.reduce((max, b) => Math.max(max, Number(b.batchName.slice(prefix.length)) || 0), 0);
+  return { batchName: `${prefix}${String(highest + 1).padStart(2, "0")}` };
+}
+
 module.exports = {
+  suggestBatchName,
   createBatch,
   getBatches,
   getBatchById,
   assignStudentToBatch,
   updateBatchGroupLink,
+  updateBatchDetails,
   sendBatchGroupLink,
   deleteBatch,
   ALLOWED_ACCESS_STATUSES,

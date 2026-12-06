@@ -82,6 +82,13 @@ enum MaterialVisibility {
   HIDDEN
 }
 
+enum RecordingStreamStatus {
+  UPLOADING
+  PROCESSING
+  READY
+  FAILED
+}
+
 enum MaterialStatus {
   ACTIVE
   INACTIVE
@@ -331,6 +338,7 @@ model User {
   createdMockExams       MockExam[]                @relation("CreatedMockExams")
   createdWorkshops       Workshop[]                @relation("CreatedWorkshops")
   createdCourseOffers    CourseOffer[]             @relation("CreatedCourseOffers")
+  reviewedRegistrationSlips RegistrationSlip[]    @relation("RegistrationSlipReviewer")
 
   @@map("users")
 }
@@ -373,6 +381,10 @@ model Instructor {
 
   user                User                 @relation(fields: [userId], references: [userId], onDelete: Cascade)
   lecturerAssignments LecturerAssignment[]
+  hostedWorkshops     Workshop[]           @relation("HostedWorkshops")
+  payRates            LecturerPayRate[]
+  payouts             LecturerPayout[]
+  taughtSessions      CourseSession[]
 
   @@map("instructors")
 }
@@ -380,6 +392,8 @@ model Instructor {
 model Course {
   courseId      Int          @id @default(autoincrement()) @map("course_id")
   courseName    String       @map("course_name")
+  /// Short reference used to name batches, e.g. PF -> PF-JAN-B01
+  courseCode    String?      @unique @map("course_code") @db.VarChar(10)
   description   String?      @map("description")
   price         Decimal      @map("price") @db.Decimal(10, 2)
   durationWeeks Int          @map("duration_weeks")
@@ -515,42 +529,52 @@ model Module {
 }
 
 model LectureMaterial {
-  materialId    Int                @id @default(autoincrement()) @map("material_id")
-  moduleId      Int                @map("module_id")
-  batchId       Int                @map("batch_id")
-  category      MaterialCategory   @default(OTHER) @map("category")
-  materialType  MaterialType       @map("material_type")
+  materialId    Int                    @id @default(autoincrement()) @map("material_id")
+  moduleId      Int                    @map("module_id")
+  batchId       Int                    @map("batch_id")
+  category      MaterialCategory       @default(OTHER) @map("category")
+  materialType  MaterialType           @map("material_type")
   // Which week of the course this material belongs to, 1-based. Optional: a
   // material that is not tied to a particular week (a standing guideline, say)
   // leaves it null and is grouped separately in the student view.
-  weekNumber    Int?               @map("week_number")
-  title         String             @map("title")
-  description   String?            @map("description")
-  fileUrl       String?            @map("file_url")
-  fileName      String?            @map("file_name")
-  fileSizeBytes Int?               @map("file_size_bytes")
-  mimeType      String?            @map("mime_type")
+  weekNumber    Int?                   @map("week_number")
+  title         String                 @map("title")
+  description   String?                @map("description")
+  fileUrl       String?                @map("file_url")
+  fileName      String?                @map("file_name")
+  fileSizeBytes Int?                   @map("file_size_bytes")
+  mimeType      String?                @map("mime_type")
   // Point-wise summary typed by an admin (materialType TEXT). The rendered PDF
   // lives in R2 at fileUrl; this column keeps the source so it stays editable.
-  textContent   String?            @map("text_content")
-  allowDownload Boolean            @default(true) @map("allow_download")
-  vimeoVideoId  String?            @map("vimeo_video_id")
-  thumbnailUrl  String?            @map("thumbnail_url")
-  durationSecs  Int?               @map("duration_secs")
-  pageCount     Int?               @map("page_count")
-  version       Int?               @default(1) @map("version")
-  visibility    MaterialVisibility @default(VISIBLE) @map("visibility")
-  deadlineAt    DateTime?          @map("deadline_at")
-  uploadedBy    Int                @map("uploaded_by")
-  uploadedAt    DateTime           @default(now()) @map("uploaded_at")
-  status        MaterialStatus     @default(ACTIVE) @map("status")
+  textContent   String?                @map("text_content")
+  allowDownload Boolean                @default(true) @map("allow_download")
+  vimeoVideoId  String?                @map("vimeo_video_id")
+  /// A recording added as a link to another site (YouTube, or any https video page)
+  videoLinkUrl  String?                @map("video_link_url")
+  /// Uploaded recordings are kept only as encrypted HLS (no plain video file is stored)
+  streamStatus  RecordingStreamStatus? @map("stream_status")
+  /// Storage folder of the HLS playlist and its encrypted segments
+  streamPath    String?                @map("stream_path")
+  /// The AES-128 content key, itself encrypted with the server's media secret
+  streamKey     String?                @map("stream_key")
+  streamError   String?                @map("stream_error")
+  thumbnailUrl  String?                @map("thumbnail_url")
+  durationSecs  Int?                   @map("duration_secs")
+  pageCount     Int?                   @map("page_count")
+  version       Int?                   @default(1) @map("version")
+  visibility    MaterialVisibility     @default(VISIBLE) @map("visibility")
+  deadlineAt    DateTime?              @map("deadline_at")
+  uploadedBy    Int                    @map("uploaded_by")
+  uploadedAt    DateTime               @default(now()) @map("uploaded_at")
+  status        MaterialStatus         @default(ACTIVE) @map("status")
   /// Teams in the batch who may see this material. Empty means every student of the batch.
-  audienceTeams StudentTeam[]      @default([]) @map("audience_teams")
+  audienceTeams StudentTeam[]          @default([]) @map("audience_teams")
 
   module           Module             @relation(fields: [moduleId], references: [moduleId], onDelete: Cascade)
   batch            Batch              @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
   uploader         User               @relation(fields: [uploadedBy], references: [userId], onDelete: Restrict)
   materialProgress MaterialProgress[]
+  uploads          RecordingUpload[]
 
   @@index([batchId, materialType])
   @@index([category])
@@ -1035,6 +1059,8 @@ model PaymentInstallment {
   extendedBy      Int?              @map("extended_by")
   /// Internal note (e.g. "agreed by phone"); never shown to the student
   extensionNote   String?           @map("extension_note")
+  /// When a payment reminder email was last sent for it
+  lastReminderAt  DateTime?         @map("last_reminder_at")
 
   enrollment Enrollment    @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: Cascade)
   plan       PaymentPlan   @relation(fields: [planId], references: [planId], onDelete: Cascade)
@@ -1197,6 +1223,11 @@ model CourseOffer {
   endsAt      DateTime  @map("ends_at")
   /// Set when an admin ends the offer early
   cancelledAt DateTime? @map("cancelled_at")
+  /// EARLY_BIRD runs until its end date; SEAT_LIMITED also stops once seatLimit students have paid
+  offerType       OfferType @default(EARLY_BIRD) @map("offer_type")
+  seatLimit       Int?      @map("seat_limit")
+  /// Only students paying the whole fee at once get the offer price; installment plans pay the main price
+  fullPaymentOnly Boolean   @default(true) @map("full_payment_only")
   createdBy   Int?      @map("created_by")
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")
@@ -1247,15 +1278,26 @@ model CourseSession {
   scheduledStartAt DateTime            @map("scheduled_start_at")
   scheduledEndAt   DateTime            @map("scheduled_end_at")
   timezone         String              @default("UTC") @map("timezone")
+  /// Zoom link of the class. With one, the class is held on Zoom (students get the link in
+  /// their WhatsApp group, never from the LMS); without one, it is held in the LMS classroom.
   liveUrl          String?             @map("live_url")
   status           CourseSessionStatus @default(SCHEDULED) @map("status")
   originalStartAt  DateTime?           @map("original_start_at")
   originalEndAt    DateTime?           @map("original_end_at")
   rescheduleReason String?             @map("reschedule_reason")
+  /// Lecturer paid for this class (hourly pay). When empty, the lecturer who hosted the live
+  /// room is paid, or the batch's only lecturer.
+  instructorId     Int?                @map("instructor_id")
+  /// When the lecturer pressed Start and End class. Hourly pay uses these real times.
+  actualStartAt    DateTime?           @map("actual_start_at")
+  actualEndAt      DateTime?           @map("actual_end_at")
+  startedByUserId  Int?                @map("started_by_user_id")
+  endedByUserId    Int?                @map("ended_by_user_id")
   createdAt        DateTime            @default(now()) @map("created_at")
   updatedAt        DateTime            @updatedAt @map("updated_at")
 
-  batch Batch @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
+  batch      Batch       @relation(fields: [batchId], references: [batchId], onDelete: Cascade)
+  instructor Instructor? @relation(fields: [instructorId], references: [instructorId], onDelete: SetNull)
 
   @@unique([batchId, sessionNumber])
   @@map("course_sessions")
@@ -1408,6 +1450,10 @@ model CourseRegistration {
   listPrice      Decimal?                 @map("list_price") @db.Decimal(10, 2)
   offerPrice     Decimal?                 @map("offer_price") @db.Decimal(10, 2)
   courseOfferId  Int?                     @map("course_offer_id")
+  /// How the candidate chose to pay: the full fee, 2 installments or monthly
+  paymentType    CoursePaymentType        @default(FULL_PAYMENT) @map("payment_type")
+  /// What is due now: the whole fee, or the first installment (the slip pays this)
+  firstPaymentAmount Decimal?             @map("first_payment_amount") @db.Decimal(10, 2)
   status         CourseRegistrationStatus @default(PENDING) @map("status")
   /// The latest payment gateway order started for this registration
   orderId        String?                  @unique @map("order_id")
@@ -1431,6 +1477,7 @@ model CourseRegistration {
   student    Student?    @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
   enrollment Enrollment? @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: SetNull)
   payment    Payment?    @relation(fields: [paymentId], references: [paymentId], onDelete: SetNull)
+  slips      RegistrationSlip[]
 
   @@index([courseId, status])
   @@index([email])
@@ -1562,11 +1609,16 @@ model Workshop {
   endsAt              DateTime?      @map("ends_at")
   /// R2 object key of the poster; served through GET /api/public/workshops/:workshopId/poster
   posterImageKey      String?        @map("poster_image_key")
+  /// Held in the built-in live classroom (Daily) instead of an external join link
+  liveRoomEnabled     Boolean        @default(false) @map("live_room_enabled")
+  /// Lecturer who hosts the live classroom (admins can always host)
+  hostInstructorId    Int?           @map("host_instructor_id")
   createdBy           Int            @map("created_by")
   createdAt           DateTime       @default(now()) @map("created_at")
   updatedAt           DateTime       @updatedAt @map("updated_at")
 
   creator  User              @relation("CreatedWorkshops", fields: [createdBy], references: [userId], onDelete: Restrict)
+  host     Instructor?       @relation("HostedWorkshops", fields: [hostInstructorId], references: [instructorId], onDelete: SetNull)
   bookings WorkshopBooking[]
 
   @@index([status, startsAt])
@@ -1607,6 +1659,7 @@ model WorkshopBooking {
 
   workshop Workshop @relation(fields: [workshopId], references: [workshopId], onDelete: Restrict)
   student  Student? @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
+  slips    RegistrationSlip[]
 
   @@unique([workshopId, slotNumber])
   @@index([workshopId, status])
@@ -1679,4 +1732,140 @@ model MockExamSittingAnswer {
 
   @@unique([sittingId, questionId])
   @@map("mock_exam_sitting_answers")
+}
+
+/// One entry each time someone is let into a live classroom (a meeting token was issued).
+/// Used to see who joined a class; it does not track how long they stayed.
+model LiveRoomJoin {
+  joinId          Int      @id @default(autoincrement()) @map("join_id")
+  roomName        String   @map("room_name")
+  /// COURSE_SESSION or WORKSHOP
+  eventKind       String   @map("event_kind") @db.VarChar(20)
+  courseSessionId Int?     @map("course_session_id")
+  workshopId      Int?     @map("workshop_id")
+  /// LMS user, when joined from the LMS
+  userId          Int?     @map("user_id")
+  /// Website booking, when a guest joined through their personal link
+  bookingId       Int?     @map("booking_id")
+  displayName     String   @map("display_name")
+  isHost          Boolean  @default(false) @map("is_host")
+  joinedAt        DateTime @default(now()) @map("joined_at")
+
+  @@index([courseSessionId])
+  @@index([workshopId])
+  @@map("live_room_joins")
+}
+
+/// A video being uploaded in pieces. Removed once the upload is complete and processed.
+model RecordingUpload {
+  uploadId      String   @id @default(uuid()) @map("upload_id")
+  materialId    Int      @map("material_id")
+  createdBy     Int      @map("created_by")
+  fileName      String   @map("file_name")
+  mimeType      String?  @map("mime_type")
+  totalBytes    BigInt   @map("total_bytes")
+  receivedBytes BigInt   @default(0) @map("received_bytes")
+  chunkSize     Int      @map("chunk_size")
+  /// Index of the next piece expected (pieces arrive in order)
+  nextChunk     Int      @default(0) @map("next_chunk")
+  tempPath      String   @map("temp_path")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  material LectureMaterial @relation(fields: [materialId], references: [materialId], onDelete: Cascade)
+
+  @@index([materialId])
+  @@map("recording_uploads")
+}
+
+enum LecturerPayType {
+  HOURLY
+  REVENUE_SHARE
+}
+
+/// How a lecturer is paid, from a date onwards. The newest rate whose effectiveFrom is on or
+/// before a class (hourly) or a student payment (revenue share) is the one that applies, so
+/// changing a rate never changes what was earned before it.
+model LecturerPayRate {
+  rateId         Int             @id @default(autoincrement()) @map("rate_id")
+  instructorId   Int             @map("instructor_id")
+  payType        LecturerPayType @map("pay_type")
+  /// Amount per teaching hour (HOURLY)
+  hourlyRate     Decimal?        @map("hourly_rate") @db.Decimal(10, 2)
+  /// Share of the money collected from the lecturer's batches (REVENUE_SHARE), 0-100
+  revenuePercent Decimal?        @map("revenue_percent") @db.Decimal(5, 2)
+  currencyCode   String          @default("LKR") @map("currency_code") @db.VarChar(3)
+  effectiveFrom  DateTime        @map("effective_from")
+  note           String?         @map("note")
+  createdBy      Int?            @map("created_by")
+  createdAt      DateTime        @default(now()) @map("created_at")
+
+  instructor Instructor @relation(fields: [instructorId], references: [instructorId], onDelete: Cascade)
+
+  @@index([instructorId, effectiveFrom])
+  @@map("lecturer_pay_rates")
+}
+
+/// Money paid out to a lecturer; the balance is what they earned minus these
+model LecturerPayout {
+  payoutId     Int      @id @default(autoincrement()) @map("payout_id")
+  instructorId Int      @map("instructor_id")
+  amount       Decimal  @map("amount") @db.Decimal(12, 2)
+  currencyCode String   @default("LKR") @map("currency_code") @db.VarChar(3)
+  paidOn       DateTime @map("paid_on")
+  method       String?  @map("method")
+  reference    String?  @map("reference")
+  note         String?  @map("note")
+  createdBy    Int?     @map("created_by")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  instructor Instructor @relation(fields: [instructorId], references: [instructorId], onDelete: Cascade)
+
+  @@index([instructorId, paidOn])
+  @@map("lecturer_payouts")
+}
+
+enum RegistrationSlipStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+/// A bank-transfer slip sent with a website course registration or a workshop booking (people
+/// who may not have an LMS account yet). An admin approves it in Bank Slips: the registration
+/// is then completed (account, enrollment, emails) or the workshop seat confirmed. A rejected
+/// slip is kept; the candidate can send a new one.
+model RegistrationSlip {
+  slipId               Int                    @id @default(autoincrement()) @map("slip_id")
+  /// COURSE_REGISTRATION or WORKSHOP_BOOKING
+  kind                 String                 @map("kind") @db.VarChar(30)
+  courseRegistrationId Int?                   @map("course_registration_id")
+  workshopBookingId    Int?                   @map("workshop_booking_id")
+  /// What the candidate was asked to pay when they sent it
+  amount               Decimal                @map("amount") @db.Decimal(10, 2)
+  currencyCode         String                 @map("currency_code") @db.VarChar(3)
+  fileKey              String                 @map("file_key")
+  fileName             String                 @map("file_name")
+  mimeType             String                 @map("mime_type")
+  fileSize             Int                    @map("file_size")
+  note                 String?                @map("note")
+  status               RegistrationSlipStatus @default(PENDING) @map("status")
+  uploadedAt           DateTime               @default(now()) @map("uploaded_at")
+  reviewedBy           Int?                   @map("reviewed_by")
+  reviewedAt           DateTime?              @map("reviewed_at")
+  reviewNote           String?                @map("review_note")
+
+  courseRegistration CourseRegistration? @relation(fields: [courseRegistrationId], references: [registrationId], onDelete: Cascade)
+  workshopBooking    WorkshopBooking?    @relation(fields: [workshopBookingId], references: [bookingId], onDelete: Cascade)
+  reviewer           User?               @relation("RegistrationSlipReviewer", fields: [reviewedBy], references: [userId], onDelete: SetNull)
+
+  @@index([status, uploadedAt])
+  @@index([courseRegistrationId])
+  @@index([workshopBookingId])
+  @@map("registration_slips")
+}
+
+enum OfferType {
+  EARLY_BIRD
+  SEAT_LIMITED
 }

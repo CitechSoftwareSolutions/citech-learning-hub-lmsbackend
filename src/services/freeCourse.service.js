@@ -161,7 +161,8 @@ async function notifyStudentsAboutFreeCourse(courseIdParam, baseUrl, requester) 
 
 function toPublicCourse(course) {
   const sessions = course.batches
-    .flatMap((b) => b.courseSessions.map((s) => ({ ...s, batchName: b.batchName })))
+    // Classes are held in the live classroom: no external link is published
+    .flatMap((b) => b.courseSessions.map(({ liveUrl: _unused, ...s }) => ({ ...s, batchName: b.batchName })))
     .sort((a, b) => new Date(a.scheduledStartAt) - new Date(b.scheduledStartAt));
 
   return {

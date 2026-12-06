@@ -84,7 +84,43 @@ async function rescheduleSession(req, res) {
   }
 }
 
+/** POST /api/batches/:batchId/sessions - add one extra session (ADMIN, or a lecturer of the batch) */
+async function addExtraSession(req, res) {
+  try {
+    const sessions = await sessionService.addExtraSession(req.params.batchId, req.body, req.user);
+    return res.status(201).json({ success: true, message: "Extra session added", data: sessions });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+    console.error("Error adding extra session:", error);
+    return res.status(500).json({ success: false, message: "Internal server error" });
+  }
+}
+
+/** DELETE /api/sessions/:sessionId - remove a session that has not started */
+async function deleteSession(req, res) {
+  try {
+    const data = await sessionService.deleteUpcomingSession(req.params.sessionId, req.user);
+    return res.status(200).json({ success: true, message: "Session removed", data });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ success: false, message: error.message });
+    console.error("Error removing session:", error);
+    return res.status(500).json({ success: false, message: "Internal server error" });
+  }
+}
+
+async function setBatchZoomLink(req, res) {
+  try {
+    const data = await sessionService.setBatchZoomLink(req.params.batchId, req.body || {});
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    return res.status(error.statusCode || 500).json({ success: false, message: error.message });
+  }
+}
+
 module.exports = {
+  setBatchZoomLink,
+  addExtraSession,
+  deleteSession,
   generateBatchSchedule,
   getBatchSessions,
   updateSession,

@@ -661,7 +661,7 @@ const ALLOWED_SORT_ORDERS = ["asc", "desc"];
  * @param {object} queryParams
  * @returns {Promise<{ materials: Array<object>, pagination: object }>}
  */
-async function getMaterials(queryParams = {}) {
+async function getMaterials(queryParams = {}, scope = {}) {
   const {
     page,
     limit,
@@ -766,6 +766,15 @@ async function getMaterials(queryParams = {}) {
       throw httpError("Invalid batchId. Must be a positive integer");
     }
     where.batchId = num;
+  }
+
+  // 3b. A lecturer sees only the batches they teach (scope.batchIds)
+  if (Array.isArray(scope.batchIds)) {
+    if (where.batchId !== undefined) {
+      if (!scope.batchIds.includes(where.batchId)) where.batchId = { in: [] };
+    } else {
+      where.batchId = { in: scope.batchIds };
+    }
   }
 
   // 4. Filter by category

@@ -35,7 +35,11 @@ async function findCoursePricing(courseId, at, db = prisma) {
       deliveryOptions: { select: { format: true, mode: true, price: true, isActive: true } },
       offers: {
         where: { cancelledAt: null, startsAt: { lte: at }, endsAt: { gt: at } },
-        include: { prices: true },
+        include: {
+          prices: true,
+          // Seats taken by a seat-limited offer: students who paid at the offer price
+          _count: { select: { enrollments: { where: { priceLockedAt: { not: null } } } } },
+        },
       },
     },
   });

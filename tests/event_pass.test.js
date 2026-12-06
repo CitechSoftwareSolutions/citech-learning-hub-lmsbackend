@@ -43,14 +43,10 @@ require.cache[emailModulePath] = {
 const passService = require("../src/services/eventPass.service");
 const workshopRepository = require("../src/repositories/workshop.repository");
 const workshopService = require("../src/services/workshop.service");
-const mockExamRepository = require("../src/repositories/mockExam.repository");
-const mockExamService = require("../src/services/mockExam.service");
-const examRepoOriginals = { ...mockExamRepository };
 
 const repoOriginals = { ...workshopRepository };
 function restore() {
   Object.assign(workshopRepository, repoOriginals);
-  Object.assign(mockExamRepository, examRepoOriginals);
   sent.length = 0;
 }
 
@@ -272,14 +268,6 @@ async function run() {
     assert.strictEqual(await passService.resolvePass(token, fakeDb, at(0)), null);
   });
 
-  await test("a mock exam link opens the mock exam, not a workshop", async () => {
-    const { token, hash } = passService.generateToken("mock_exam");
-    bookingsDb({ mockExamBooking: makeBooking({ passTokenHash: hash, mockExam: makeExam() }) });
-    const view = await passService.resolvePass(token, fakeDb, at(0));
-    assert.strictEqual(view.kind, "mock_exam");
-    assert.strictEqual(view.event.title, "Final Mock Exam");
-  });
-
   // ── Issuing, switching off and on ─────────────────────────────────────────
   await test("issuing a new link replaces the old one and switches the guest back on", async () => {
     const first = passService.generateToken("workshop");
@@ -315,15 +303,6 @@ async function run() {
     assert.strictEqual(passService.isPassEligible(makeBooking({ source: "LMS" }), online), false, "LMS students use their login");
     assert.strictEqual(passService.isPassEligible(makeBooking({ status: "PENDING" }), online), false);
     assert.strictEqual(passService.isPassEligible(makeBooking(), makeWorkshop({ joinUrl: null })), false, "in-person: nothing to join");
-  });
-
-  await test("an online exam is taken through the link, so every paid booking of it gets one", () => {
-    const exam = makeExam({ joinUrl: null, onlineExam: true });
-    assert.strictEqual(passService.isOnline(exam), true, "answered in the system counts as online");
-    assert.strictEqual(passService.isPassEligible(makeBooking(), exam), true);
-    assert.strictEqual(passService.isPassEligible(makeBooking({ source: "LMS" }), exam), true);
-    assert.strictEqual(passService.isPassEligible(makeBooking({ status: "PENDING" }), exam), false);
-    assert.strictEqual(passService.isPassEligible(makeBooking({ source: "LMS" }), makeExam({ onlineExam: false })), false, "a live session joined by link stays website-only");
   });
 
   await test("what an admin sees: none, active, expired or switched off", () => {
@@ -455,43 +434,6 @@ async function run() {
     assert.strictEqual(out.isOnline, true);
     assert.ok(!("joinUrl" in out) || out.joinUrl, "the admin view may include the join link");
   });
-
-  await test("an online mock exam works the same way: a website guest gets a session link, an admin can switch it", async () => {
-    const booking = makeBooking({ bookingId: 3, mockExamId: 5, mockExam: makeExam() });
-    delete booking.workshopId;
-    const calls = bookingsDb({ mockExamBooking: booking });
-    mockExamRepository.updateBooking = async () => booking;
-    mockExamRepository.findBookingById = async () => ({ ...booking, mockExam: makeExam() });
-
-    const result = await mockExamService.resendConfirmation(5, 3);
-    assert.strictEqual(sent.length, 1);
-    assert.strictEqual(sent[0].kind, "mock_exam");
-    assert.ok(sent[0].passUrl.includes("/join/m_"), sent[0].passUrl);
-    assert.strictEqual(sent[0].joinUrl, null);
-    assert.strictEqual(calls.updates[0].table, "mock_exam");
-    assert.strictEqual(result.pass.eligible, true);
-
-    await mockExamService.deactivatePass(5, 3);
-    assert.ok(booking.passRevokedAt);
-    await mockExamService.reactivatePass(5, 3);
-    assert.strictEqual(booking.passRevokedAt, null);
-  });
-
-  await test("a mock exam's public details say it is online but never include the join link", async () => {
-    mockExamRepository.findExamById = async () => makeExam({ status: "PUBLISHED", price: 0, totalSlots: 10, currencyCode: "LKR" });
-    mockExamRepository.countPaidBookings = async () => new Map();
-    const view = await mockExamService.getPublicExam(5);
-    assert.strictEqual(view.isOnline, true);
-    assert.ok(!JSON.stringify(view).includes("meet.example.com"));
-    mockExamRepository.findExamById = async () => makeExam({ status: "PUBLISHED", price: 0, totalSlots: 10, currencyCode: "LKR", joinUrl: null });
-    assert.strictEqual((await mockExamService.getPublicExam(5)).isOnline, false);
-  });
-
-  restore();
-
-  console.log("\n" + "=".repeat(80));
-  console.log(`EVENT PASS TESTS SUMMARY: Passed: ${passed}, Failed: ${failed}`);
-  console.log("=".repeat(80) + "\n");
 
   if (failed > 0) process.exit(1);
   process.exit(0);

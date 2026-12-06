@@ -117,52 +117,6 @@ class PaymentController {
     }
   }
 
-  /**
-   * POST /api/students/:id/installments/:installmentId/pay
-   * A signed-in student starts paying one of their own installments.
-   */
-  async payInstallment(req, res, next) {
-    try {
-      const result = await paymentService.initiateInstallmentPayment({
-        studentId: req.params.id,
-        installmentId: req.params.installmentId,
-        requestingUser: req.user,
-      });
-
-      return res.status(201).json({
-        success: true,
-        status: "success",
-        message: result.message,
-        data: result.data,
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-
-  /**
-   * POST /api/students/:id/enrollments/:enrollmentId/pay
-   * A signed-in student pays the remaining fee of a course that has no installment plan.
-   */
-  async payEnrollment(req, res, next) {
-    try {
-      const result = await paymentService.initiateEnrollmentPayment({
-        studentId: req.params.id,
-        enrollmentId: req.params.enrollmentId,
-        requestingUser: req.user,
-      });
-
-      return res.status(201).json({
-        success: true,
-        status: "success",
-        message: result.message,
-        data: result.data,
-      });
-    } catch (error) {
-      next(error);
-    }
-  }
-
   async extendInstallment(req, res, next) {
     try {
       const result = await paymentService.extendInstallment(req.params.installmentId, req.body, req.user.userId);

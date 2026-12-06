@@ -22,6 +22,9 @@ router.get(
   batchController.getBatches
 );
 
+// GET /api/batches/suggest-name - The next batch name from the course reference, e.g. PF-JAN-B01
+router.get("/suggest-name", authenticateToken, authorizeRoles("ADMIN"), batchController.suggestBatchName);
+
 // GET /api/batches/:batchId - Authenticated, ADMIN-only (LMS-BATCH-02)
 router.get(
   "/:batchId",
@@ -36,6 +39,14 @@ router.post(
   authenticateToken,
   authorizeRoles("ADMIN"),
   batchController.assignStudentToBatch
+);
+
+// PATCH /api/batches/:batchId - Edit batch details (ADMIN)
+router.patch(
+  "/:batchId",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  batchController.updateBatch
 );
 
 // PATCH /api/batches/:batchId/whatsapp-group - set or clear the batch's WhatsApp group link (ADMIN)
@@ -68,6 +79,22 @@ router.post(
   authenticateToken,
   authorizeRoles("ADMIN"),
   sessionController.generateBatchSchedule
+);
+
+// POST /api/batches/:batchId/sessions - Add one extra session (ADMIN, or a lecturer of the batch)
+router.post(
+  "/:batchId/sessions",
+  authenticateToken,
+  authorizeRoles("ADMIN", "INSTRUCTOR"),
+  sessionController.addExtraSession
+);
+
+// PUT /api/batches/:batchId/zoom-link - Set the Zoom link of the batch's classes (ADMIN)
+router.put(
+  "/:batchId/zoom-link",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  sessionController.setBatchZoomLink
 );
 
 // GET /api/batches/:batchId/sessions - Get batch sessions

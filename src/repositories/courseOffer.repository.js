@@ -65,13 +65,16 @@ async function withCourseLock(courseId, fn) {
   });
 }
 
-async function createOffer({ courseId, label, startsAt, endsAt, createdBy, prices }, db = prisma) {
+async function createOffer({ courseId, label, startsAt, endsAt, createdBy, prices, offerType, seatLimit, fullPaymentOnly }, db = prisma) {
   return db.courseOffer.create({
     data: {
       courseId,
       label,
       startsAt,
       endsAt,
+      offerType: offerType || "EARLY_BIRD",
+      seatLimit: seatLimit ?? null,
+      fullPaymentOnly: fullPaymentOnly !== false,
       createdBy: createdBy || null,
       prices: { create: prices },
     },
@@ -90,6 +93,17 @@ async function updateOffer(offerId, { prices, ...fields }, db = prisma) {
     data: fields,
     include: OFFER_INCLUDE,
   });
+}
+
+/** Seats taken per offer: enrollments that paid at the offer price (their price is locked) */
+async function countSeatsTaken(offerIds, db = prisma) {
+  if (!offerIds.length) return new Map();
+  const rows = await db.enrollment.groupBy({
+    by: ["courseOfferId"],
+    where: { courseOfferId: { in: offerIds }, priceLockedAt: { not: null } },
+    _count: { _all: true },
+  });
+  return new Map(rows.map((r) => [r.courseOfferId, r._count._all]));
 }
 
 async function deleteOffer(offerId, db = prisma) {
@@ -112,6 +126,7 @@ module.exports = {
   withCourseLock,
   createOffer,
   updateOffer,
+  countSeatsTaken,
   deleteOffer,
   setFeatured,
 };

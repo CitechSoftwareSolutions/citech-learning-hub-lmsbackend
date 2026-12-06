@@ -2,14 +2,84 @@ const {
   S3Client,
   PutObjectCommand,
   DeleteObjectCommand,
+  DeleteObjectsCommand,
+  ListObjectsV2Command,
   GetObjectCommand,
 } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const path = require("path");
+const fs = require("fs");
 const crypto = require("crypto");
 const env = require("../config/env");
 
 let s3Client = null;
+
+/**
+ * Files are kept in Cloudflare R2 when it is configured. Without R2 (local development, or a
+ * single-server install) they are kept on this server's disk under FILE_STORAGE_DIR and served
+ * through /api/files with the same kind of short-lived signed link R2 would give.
+ */
+const LOCAL_DIR = path.resolve(process.env.FILE_STORAGE_DIR || path.join(__dirname, "../../uploads/files"));
+const LOCAL_URL_PREFIX = "/api/files/";
+
+const isPlaceholder = (value) => !value || /^your[_-]/i.test(String(value));
+
+function isR2Configured() {
+  return !(
+    isPlaceholder(env.R2.ACCOUNT_ID) ||
+    isPlaceholder(env.R2.ACCESS_KEY_ID) ||
+    isPlaceholder(env.R2.SECRET_ACCESS_KEY) ||
+    !env.R2.BUCKET_NAME
+  );
+}
+
+const apiBase = () => (env.API_URL || "").replace(/\/$/, "");
+
+/** Absolute path of a stored key, refusing anything that escapes the storage folder */
+function localPath(key) {
+  const full = path.resolve(LOCAL_DIR, key);
+  if (!full.startsWith(LOCAL_DIR + path.sep)) {
+    const error = new Error("Invalid file key");
+    error.statusCode = 400;
+    throw error;
+  }
+  return full;
+}
+
+function signLocal(key, exp, disposition, name) {
+  const secret = env.JWT_ACCESS_SECRET || "local-file-secret";
+  return crypto.createHmac("sha256", secret).update(`${key}|${exp}|${disposition}|${name}`).digest("base64url");
+}
+
+/**
+ * Check a signed local file link. Returns { filePath, disposition, name } or throws 403/404.
+ * @param {string} key
+ * @param {object} query { exp, d, n, sig }
+ */
+function verifyLocalLink(key, query = {}) {
+  const exp = Number(query.exp);
+  const disposition = query.d === "attachment" ? "attachment" : "inline";
+  const name = typeof query.n === "string" ? query.n : "";
+  const expected = signLocal(key, exp, disposition, name);
+  const given = String(query.sig || "");
+  const valid =
+    Number.isFinite(exp) &&
+    exp * 1000 > Date.now() &&
+    given.length === expected.length &&
+    crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+  if (!valid) {
+    const error = new Error("This link has expired or is not valid");
+    error.statusCode = 403;
+    throw error;
+  }
+  const filePath = localPath(key);
+  if (!fs.existsSync(filePath)) {
+    const error = new Error("File not found");
+    error.statusCode = 404;
+    throw error;
+  }
+  return { filePath, disposition, name };
+}
 
 /**
  * Initialize and get the S3/R2 client instance
@@ -63,6 +133,13 @@ function sanitizeFilename(originalName) {
  * @returns {Promise<{ key: string, fileUrl: string }>}
  */
 async function uploadFile({ buffer, originalname, mimetype, folder = "materials" }) {
+  if (!isR2Configured()) {
+    const key = `${folder}/${Date.now()}-${crypto.randomBytes(6).toString("hex")}-${sanitizeFilename(originalname)}`;
+    const filePath = localPath(key);
+    await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.promises.writeFile(filePath, buffer);
+    return { key, fileUrl: `${apiBase()}${LOCAL_URL_PREFIX}${key}` };
+  }
   const client = getS3Client();
   const bucket = env.R2.BUCKET_NAME;
 
@@ -108,6 +185,14 @@ async function uploadFile({ buffer, originalname, mimetype, folder = "materials"
  */
 async function deleteFile(key) {
   if (!key) return;
+  if (!isR2Configured()) {
+    try {
+      await fs.promises.unlink(localPath(key));
+    } catch (err) {
+      if (err.code !== "ENOENT") console.error(`Failed to delete local file '${key}':`, err.message);
+    }
+    return;
+  }
   try {
     const client = getS3Client();
     const bucket = env.R2.BUCKET_NAME;
@@ -130,6 +215,9 @@ async function deleteFile(key) {
  */
 function extractKeyFromUrl(fileUrl) {
   if (!fileUrl || typeof fileUrl !== "string") return null;
+
+  const localIndex = fileUrl.indexOf(LOCAL_URL_PREFIX);
+  if (localIndex !== -1) return fileUrl.slice(localIndex + LOCAL_URL_PREFIX.length).split(/[?#]/)[0];
 
   if (env.R2.PUBLIC_BASE_URL) {
     const baseUrl = env.R2.PUBLIC_BASE_URL.replace(/\/$/, "");
@@ -173,6 +261,15 @@ async function getSignedDownloadUrl({ key, downloadFileName, inline = false, exp
     throw error;
   }
 
+  if (!isR2Configured()) {
+    const ttl = Number(expiresIn) > 0 ? Number(expiresIn) : env.R2.SIGNED_URL_TTL_SECONDS || 300;
+    const exp = Math.floor(Date.now() / 1000) + ttl;
+    const disposition = inline ? "inline" : "attachment";
+    const name = downloadFileName ? sanitizeFilename(downloadFileName) : "";
+    const query = new URLSearchParams({ exp: String(exp), d: disposition, n: name, sig: signLocal(key, exp, disposition, name) });
+    return `${apiBase()}${LOCAL_URL_PREFIX}${key}?${query.toString()}`;
+  }
+
   const client = getS3Client();
   const bucket = env.R2.BUCKET_NAME;
 
@@ -198,7 +295,74 @@ async function getSignedDownloadUrl({ key, downloadFileName, inline = false, exp
   return await getSignedUrl(client, new GetObjectCommand(commandInput), { expiresIn: ttl });
 }
 
+/**
+ * Store a file from disk under an exact key (used for HLS playlists and segments).
+ * @param {string} key
+ * @param {string} filePath
+ * @param {string} contentType
+ */
+async function putFileAtKey(key, filePath, contentType) {
+  if (!isR2Configured()) {
+    const target = localPath(key);
+    await fs.promises.mkdir(path.dirname(target), { recursive: true });
+    await fs.promises.copyFile(filePath, target);
+    return;
+  }
+  const stat = await fs.promises.stat(filePath);
+  await getS3Client().send(
+    new PutObjectCommand({
+      Bucket: env.R2.BUCKET_NAME,
+      Key: key,
+      Body: fs.createReadStream(filePath),
+      ContentLength: stat.size,
+      ContentType: contentType,
+    })
+  );
+}
+
+/** Read a small stored object (e.g. an HLS playlist) as text */
+async function readText(key) {
+  if (!isR2Configured()) return fs.promises.readFile(localPath(key), "utf8");
+  const res = await getS3Client().send(new GetObjectCommand({ Bucket: env.R2.BUCKET_NAME, Key: key }));
+  return res.Body.transformToString("utf8");
+}
+
+/** Read a stored file into memory (for the in-LMS viewer; materials are small) */
+async function readBuffer(key) {
+  if (!isR2Configured()) return fs.promises.readFile(localPath(key));
+  const res = await getS3Client().send(new GetObjectCommand({ Bucket: env.R2.BUCKET_NAME, Key: key }));
+  return Buffer.from(await res.Body.transformToByteArray());
+}
+
+/** Delete every object under a folder (prefix ends with "/") */
+async function deletePrefix(prefix) {
+  if (!prefix || !prefix.endsWith("/")) return;
+  if (!isR2Configured()) {
+    await fs.promises.rm(localPath(prefix.slice(0, -1)), { recursive: true, force: true });
+    return;
+  }
+  const client = getS3Client();
+  let token;
+  do {
+    const listed = await client.send(
+      new ListObjectsV2Command({ Bucket: env.R2.BUCKET_NAME, Prefix: prefix, ContinuationToken: token })
+    );
+    const objects = (listed.Contents || []).map((o) => ({ Key: o.Key }));
+    if (objects.length) {
+      await client.send(new DeleteObjectsCommand({ Bucket: env.R2.BUCKET_NAME, Delete: { Objects: objects } }));
+    }
+    token = listed.IsTruncated ? listed.NextContinuationToken : undefined;
+  } while (token);
+}
+
 module.exports = {
+  readBuffer,
+  putFileAtKey,
+  readText,
+  deletePrefix,
+  isR2Configured,
+  verifyLocalLink,
+  LOCAL_DIR,
   uploadFile,
   deleteFile,
   sanitizeFilename,

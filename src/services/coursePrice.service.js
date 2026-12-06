@@ -21,12 +21,12 @@ const round2 = (value) => Math.round(value * 100) / 100;
  * @param {{ courseId: number, team: string, at?: Date, db?: object }} params
  * @returns {Promise<{ fields: { listPrice, offerPrice, courseOfferId }, price: number|null, offerEndsAt: Date|null }>}
  */
-async function quoteForEnrollment({ courseId, team, at = new Date(), db }) {
+async function quoteForEnrollment({ courseId, team, at = new Date(), db, paymentType = "FULL_PAYMENT" }) {
   const course = await coursePriceRepository.findCoursePricing(courseId, at, db);
   if (!course || course.isFree) {
     return { fields: {}, price: course ? 0 : null, offerEndsAt: null };
   }
-  const quote = quoteCoursePrice({ course, offers: course.offers, team, at });
+  const quote = quoteCoursePrice({ course, offers: course.offers, team, at, paymentType });
   return {
     fields: {
       listPrice: quote.listPrice,

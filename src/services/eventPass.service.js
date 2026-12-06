@@ -112,8 +112,11 @@ function resendTooSoon(booking, now = new Date()) {
   return Boolean(booking.passIssuedAt) && now.getTime() - new Date(booking.passIssuedAt).getTime() < RESEND_MIN_INTERVAL_MS;
 }
 
-/** An online session has a join link; an online exam is answered in the system. Both need a pass. */
-const isOnline = (event) => Boolean(event && (event.joinUrl || event.onlineExam));
+/**
+ * An online session has a join link or is held in the built-in live classroom; an online exam is
+ * answered in the system. All of them need a pass.
+ */
+const isOnline = (event) => Boolean(event && (event.joinUrl || event.onlineExam || event.liveRoomEnabled));
 
 /**
  * Guests who booked from the website get a pass; LMS students use their own login to join a
@@ -206,7 +209,9 @@ function buildPublicView(kind, booking, event, now = new Date()) {
     opensAt: window.opensAt,
     joinUrl: state === "LIVE" ? event.joinUrl : null,
     /** Whether the session has a link to join at all (the link itself is only given while it is open) */
-    hasJoinLink: Boolean(event.joinUrl),
+    hasJoinLink: Boolean(event.joinUrl || event.liveRoomEnabled),
+    /** Held in the built-in live classroom: the guest page joins it through /live-join */
+    liveRoom: Boolean(event.liveRoomEnabled),
   };
 }
 
