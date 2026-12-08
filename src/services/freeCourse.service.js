@@ -31,7 +31,7 @@ function stripCourseMetadata(description) {
  * The origin the public link points at.
  *
  * The admin's browser knows the address the LMS is actually served from (its
- * home, e.g. https://learn.citech.live/lms), so it passes that as baseUrl; the
+ * home, e.g. https://www.citechlearninghub.com/lms), so it passes that as baseUrl; the
  * origin and path are kept, the query and hash dropped. Without one the
  * configured FRONTEND_URL is used.
  *

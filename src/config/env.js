@@ -50,7 +50,7 @@ module.exports = {
     .map((origin) => origin.trim().replace(/\/$/, ""))
     .filter(Boolean),
   // Public website, linked from mock exam payment emails for website bookings
-  WEBSITE_URL: (process.env.WEBSITE_URL || "https://citech.example").replace(/\/$/, ""),
+  WEBSITE_URL: (process.env.WEBSITE_URL || "https://www.citechlearninghub.com").replace(/\/$/, ""),
   // Shared secret the public website sends (header x-website-api-key) to read
   // privileged data, e.g. which courses a website account has paid for
   WEBSITE_API_KEY: process.env.WEBSITE_API_KEY || "",
