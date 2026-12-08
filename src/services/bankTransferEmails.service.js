@@ -42,7 +42,7 @@ ${button ? `\n${button.label}: ${button.url}\n` : ""}
 ${footer}
 
 Regards,
-CITECH Academy
+CITECH Learning Hub
 `;
   return emailService._sendMockExamEmail({ to, subject, html, text, label });
 }

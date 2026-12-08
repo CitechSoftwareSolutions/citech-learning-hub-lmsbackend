@@ -205,7 +205,7 @@ class SettingsController {
         data: {
           logoUrl: settings.branding?.logoUrl || null,
           portalTitle: settings.branding?.portalTitle || "CITECH LMS",
-          loginTagline: settings.branding?.loginTagline || "CITECH Academy",
+          loginTagline: settings.branding?.loginTagline || "CITECH Learning Hub",
           lmsName: settings.general?.lmsName || "CITECH LMS",
           primaryAccent: settings.branding?.primaryAccent || "blue",
         },

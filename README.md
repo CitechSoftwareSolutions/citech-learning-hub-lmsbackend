@@ -1,7 +1,7 @@
 # CITECH LMS — Backend
 
 Express 5 + Prisma 7 (PostgreSQL) API behind the CITECH LMS portal and the
-CITECH Academy public website.
+CITECH Learning Hub public website.
 
 ## Getting started
 

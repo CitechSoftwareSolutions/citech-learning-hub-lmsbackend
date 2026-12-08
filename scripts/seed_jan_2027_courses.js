@@ -45,7 +45,7 @@ const COURSES = [
     synopsis:
       "Data and chance, made simple. A 12-week course for beginners and university freshers covering descriptive statistics, charts, probability, Bayes' theorem, probability distributions, sampling and hypothesis testing. No advanced maths needed.",
     level: "Foundation",
-    instructor: "CITECH Academy Faculty",
+    instructor: "CITECH Learning Hub Faculty",
     whoCanApply: ["Beginners to Statistics", "University Freshers", "No Advanced Maths Needed"],
     durationWeeks: 12,
     price: 9000,
@@ -67,7 +67,7 @@ const COURSES = [
     synopsis:
       "Step into medical faculty with confidence. A 3-month program for new medical students that builds the foundations before your first lecture: medical terminology, anatomy, physiology, biochemistry, cell biology and genetics, study skills, communication and exam strategies.",
     level: "Foundation",
-    instructor: "CITECH Academy Faculty",
+    instructor: "CITECH Learning Hub Faculty",
     whoCanApply: ["New Medical Students", "Joining Medical Faculties", "Future Doctors"],
     durationWeeks: 12,
     price: 12000,
@@ -98,7 +98,7 @@ function describe(course, existingDescription) {
     }
   }
   const tag = {
-    instructor: course.instructor || meta.instructor || "CITECH Academy Faculty",
+    instructor: course.instructor || meta.instructor || "CITECH Learning Hub Faculty",
     level: course.level,
     deliveryModes: ["Online"],
     whoCanApply: course.whoCanApply,

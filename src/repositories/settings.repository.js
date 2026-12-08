@@ -11,7 +11,7 @@ let isUserPrefTableAvailable = true;
 const DEFAULT_SYSTEM_SETTINGS = {
   general: {
     lmsName: "CITECH LMS",
-    organizationName: "CITECH Academy",
+    organizationName: "CITECH Learning Hub",
     contactEmail: "support@citech.example",
     contactPhone: "+94 11 234 5678",
     timezone: "Asia/Colombo (GMT+05:30)",
@@ -33,7 +33,7 @@ const DEFAULT_SYSTEM_SETTINGS = {
     overdueGraceDays: 7,
     enableOverdueAlerts: true,
     enableReceiptGeneration: true,
-    receiptHeader: "CITECH Academy - Official Fee Receipt",
+    receiptHeader: "CITECH Learning Hub - Official Fee Receipt",
     receiptNotes: "Thank you for your payment. Please retain this receipt for your records.",
     // Bank transfer: shown to everyone paying (website registrations, workshops, LMS installments)
     bankName: "",

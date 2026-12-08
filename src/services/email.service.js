@@ -973,7 +973,7 @@ CITECH LMS Support Team
         <table role="presentation" width="100%" style="max-width: 580px; background-color: #ffffff; border-radius: 18px; border: 1px solid #e2e8f0; overflow: hidden;" cellspacing="0" cellpadding="0">
           <tr>
             <td style="background: linear-gradient(135deg, #1d4ed8 0%, #1e3a8a 100%); padding: 32px 30px; text-align: center;">
-              <h1 style="color: #ffffff; font-size: 24px; font-weight: 700; margin: 0;">CITECH Academy</h1>
+              <h1 style="color: #ffffff; font-size: 24px; font-weight: 700; margin: 0;">CITECH Learning Hub</h1>
               <p style="color: #dbeafe; font-size: 13px; margin: 6px 0 0 0; font-weight: 500;">${escapeHtml(title)}</p>
             </td>
           </tr>
@@ -1017,7 +1017,7 @@ CITECH LMS Support Team
   }
 
   async _sendMockExamEmail({ to, subject, html, text, label }) {
-    const fromAddress = SMTP.FROM || `CITECH Academy <${SMTP.USER || "no-reply@citech.example"}>`;
+    const fromAddress = SMTP.FROM || `CITECH Learning Hub <${SMTP.USER || "no-reply@citech.example"}>`;
 
     if (!this.transporter) {
       await this.initTransporter();
@@ -1099,7 +1099,7 @@ Pay now: ${payUrl}
 Once your payment is confirmed you will receive a second email with your slot number. If you have already paid, please ignore this message.
 
 Regards,
-CITECH Academy
+CITECH Learning Hub
     `;
 
     return this._sendMockExamEmail({ to, subject, html, text, label: "Mock exam payment request" });
@@ -1167,7 +1167,7 @@ Reference   : ${reference}
 ${passUrl ? `Open your session page: ${passUrl}\n\n` : joinUrl ? `Join the mock exam: ${joinUrl}\n\n` : ""}${whatsappUrl ? `Join the WhatsApp group: ${whatsappUrl}\n\n` : ""}${passUrl && examNote ? examNote + " " : ""}${passUrl ? "Your personal link is yours alone: it opens this session and nothing else, and it stops working shortly after the session ends. Please do not share it. If you lose this email, open your booking page and ask for the link again." : joinUrl ? "Please keep this email: it holds your slot number and your link to join the mock exam. Do not share the link." : "Please arrive at the venue a little before the start time and keep this email for your records."}
 
 Regards,
-CITECH Academy
+CITECH Learning Hub
     `;
 
     return this._sendMockExamEmail({ to, subject, html, text, label: `Mock exam booking confirmation (slot ${slotNumber})` });
@@ -1225,7 +1225,7 @@ Pay now: ${payUrl}
 Once your payment is confirmed you will receive a second email with your seat number. If you have already paid, please ignore this message.
 
 Regards,
-CITECH Academy
+CITECH Learning Hub
     `;
 
     return this._sendMockExamEmail({ to, subject, html, text, label: "Workshop payment request" });
@@ -1303,7 +1303,7 @@ ${loginText}${passUrl ? `\nOpen your session page: ${passUrl}\n` : joinUrl ? `\n
 ${passUrl ? "Your personal link is yours alone: it opens this session and nothing else, and it stops working shortly after the session ends. Please do not share it. If you lose this email, open your booking page and ask for the link again." : joinUrl ? "Please keep this email: it holds your seat number and your personal link to join the workshop. Do not share the link." : "Please arrive a little before the start time and keep this email for your records."}
 
 Regards,
-CITECH Academy
+CITECH Learning Hub
     `;
 
     return this._sendMockExamEmail({ to, subject, html, text, label: `Workshop booking confirmation (seat ${slotNumber})` });
@@ -1338,7 +1338,7 @@ Score  : ${scoreText}${verdict ? `\nResult : ${verdict}${passMarkPercent ? ` (pa
 Please keep this email for your records: your exam link stops working shortly after the exam ends.
 
 Regards,
-CITECH Academy
+CITECH Learning Hub
     `;
     return this._sendMockExamEmail({ to, subject, html, text, label: "Online mock exam result" });
   }
@@ -1358,7 +1358,7 @@ CITECH Academy
    */
   async sendCourseRegistrationPaymentRequest({ to, fullName, courseLabel, amount, currencyCode, reference, payUrl }) {
     const { amountText } = this._mockExamFacts({ examDate: new Date(), amount, currencyCode });
-    const subject = `Registration Received - ${courseLabel} (CITECH Academy)`;
+    const subject = `Registration Received - ${courseLabel} (CITECH Learning Hub)`;
 
     const html = this._mockExamEmailHtml({
       title: "Course Registration Received",
@@ -1387,7 +1387,7 @@ Pay now: ${payUrl}
 If you have already paid, please ignore this message.
 
 Regards,
-CITECH Academy
+CITECH Learning Hub
     `;
 
     return this._sendMockExamEmail({ to, subject, html, text, label: "Course registration payment request" });
@@ -1408,7 +1408,7 @@ CITECH Academy
    */
   async sendCourseRegistrationConfirmation({ to, fullName, courseLabel, batchName, amount, currencyCode, reference, loginUrl, whatsappUrl }) {
     const { amountText } = this._mockExamFacts({ examDate: new Date(), amount, currencyCode });
-    const subject = `Payment Received - ${courseLabel} (CITECH Academy)`;
+    const subject = `Payment Received - ${courseLabel} (CITECH Learning Hub)`;
 
     const rows = [
       ["Course", escapeHtml(courseLabel)],
@@ -1440,7 +1440,7 @@ Reference   : ${reference}
 Sign in: ${loginUrl}
 ${this._whatsappText(whatsappUrl)}
 Regards,
-CITECH Academy
+CITECH Learning Hub
     `;
 
     return this._sendMockExamEmail({ to, subject, html, text, label: "Course payment confirmation" });
@@ -1519,7 +1519,7 @@ You are registered for ${groupLabel}. Please join its WhatsApp group: announceme
 Join the WhatsApp group: ${whatsappUrl}
 
 Regards,
-CITECH Academy
+CITECH Learning Hub
     `;
     return this._sendMockExamEmail({ to, subject, html, text, label: "WhatsApp group invitation" });
   }
@@ -1558,7 +1558,7 @@ CITECH Academy
     <tr><td align="center">
       <table role="presentation" width="100%" style="max-width: 580px; background-color: #ffffff; border-radius: 18px; border: 1px solid #e2e8f0; overflow: hidden;" cellspacing="0" cellpadding="0">
         <tr><td style="background: linear-gradient(135deg, #1d4ed8 0%, #1e3a8a 100%); padding: 28px 30px; text-align: center;">
-          <h1 style="color: #ffffff; font-size: 22px; font-weight: 700; margin: 0;">CITECH Academy</h1>
+          <h1 style="color: #ffffff; font-size: 22px; font-weight: 700; margin: 0;">CITECH Learning Hub</h1>
           <p style="color: #dbeafe; font-size: 13px; margin: 6px 0 0 0; font-weight: 500;">Announcement</p>
         </td></tr>
         <tr><td style="padding: 34px 32px 30px 32px;">
@@ -1567,7 +1567,7 @@ CITECH Academy
           <div style="color: #334155; font-size: 14px; line-height: 1.7;">${bodyHtml}</div>${linkHtml}${fileHtml}${buttonHtml}
         </td></tr>
         <tr><td style="background-color: #f8fafc; border-top: 1px solid #f1f5f9; padding: 18px 30px; text-align: center;">
-          <p style="color: #94a3b8; font-size: 11px; margin: 0;">You receive this because you are a student of CITECH Academy. Reply to this email if you have any questions.</p>
+          <p style="color: #94a3b8; font-size: 11px; margin: 0;">You receive this because you are a student of CITECH Learning Hub. Reply to this email if you have any questions.</p>
         </td></tr>
       </table>
     </td></tr>
@@ -1582,7 +1582,7 @@ ${title}
 ${message}
 ${links.length ? "\n" + links.map((l) => `${l.label || "Link"}: ${l.url}`).join("\n") + "\n" : ""}${fileCount ? `\n${fileCount} attached file(s) can be opened in the student portal.\n` : ""}${portalUrl ? `\nStudent portal: ${portalUrl}\n` : ""}
 Regards,
-CITECH Academy
+CITECH Learning Hub
     `;
     return this._sendMockExamEmail({ to, subject: title, html, text, label: "Announcement" });
   }
