@@ -614,10 +614,10 @@ async function updateBatchGroupLink(batchIdParam, inputData) {
 }
 
 /**
- * Edit a batch after it was created. Only the fields sent are changed; the course cannot
- * change (its students, materials and payments belong to it).
+ * Edit a batch after it was created. Only the fields sent are changed; the course can change
+ * only while the batch has no students (their payments and prices belong to the course).
  * @param {string|number} batchIdParam
- * @param {object} inputData { batchName?, batchType?, startDate?, endDate?, capacity?, accessStatus?, status?, whatsappGroupUrl? }
+ * @param {object} inputData { courseId?, batchName?, batchType?, startDate?, endDate?, capacity?, accessStatus?, status?, whatsappGroupUrl? }
  * @returns {Promise<object>}
  */
 async function updateBatchDetails(batchIdParam, inputData = {}) {
@@ -628,11 +628,17 @@ async function updateBatchDetails(batchIdParam, inputData = {}) {
     throw error;
   };
   if (!inputData || typeof inputData !== "object") fail("Request body is required");
-  if (inputData.courseId !== undefined && Number(inputData.courseId) !== batch.courseId) {
-    fail("A batch cannot be moved to another course");
-  }
-
   const data = {};
+  if (inputData.courseId !== undefined && inputData.courseId !== null && inputData.courseId !== "" && Number(inputData.courseId) !== batch.courseId) {
+    const courseId = Number(inputData.courseId);
+    if (!Number.isInteger(courseId) || courseId <= 0) fail("Invalid course");
+    // Students, payments and prices belong to the course, so only an empty batch can change course
+    const enrolled = await prisma.enrollment.count({ where: { batchId: batch.batchId } });
+    if (enrolled > 0) fail("The course can only be changed while the batch has no students. Move its students first.");
+    const course = await batchRepository.getCourseById(courseId);
+    if (!course) fail("Course not found");
+    data.courseId = courseId;
+  }
   if (inputData.batchName !== undefined) {
     if (typeof inputData.batchName !== "string" || !inputData.batchName.trim()) fail("Batch name is required and cannot be empty");
     data.batchName = inputData.batchName.trim().slice(0, 150);
@@ -748,6 +754,152 @@ async function deleteBatch(batchIdParam) {
   return await batchRepository.deleteBatch(numericBatchId);
 }
 
+/** 400/404/409 errors with a status code the controller passes on */
+function httpError(status, message) {
+  const error = new Error(message);
+  error.statusCode = status;
+  return error;
+}
+
+function positiveId(value, label) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n <= 0) throw httpError(400, `Invalid ${label}`);
+  return n;
+}
+
+/**
+ * The students in a batch, newest first, with what the admin needs to manage them
+ * GET /api/batches/:batchId/students
+ */
+async function listBatchStudents(batchIdParam) {
+  const batch = await getBatchById(batchIdParam);
+  const rows = await prisma.enrollment.findMany({
+    where: { batchId: batch.batchId },
+    orderBy: [{ enrolledAt: "desc" }, { enrollmentId: "desc" }],
+    select: {
+      enrollmentId: true,
+      enrolledAt: true,
+      status: true,
+      accessStatus: true,
+      team: true,
+      student: {
+        select: {
+          studentId: true,
+          studentCode: true,
+          user: { select: { fullName: true, email: true, phone: true, status: true } },
+        },
+      },
+      _count: { select: { payments: true, paymentInstallments: true } },
+    },
+  });
+  return rows.map((r) => ({
+    enrollmentId: r.enrollmentId,
+    enrolledAt: r.enrolledAt,
+    status: r.status,
+    accessStatus: r.accessStatus,
+    team: r.team,
+    studentId: r.student.studentId,
+    studentCode: r.student.studentCode,
+    fullName: r.student.user.fullName,
+    email: r.student.user.email,
+    phone: r.student.user.phone,
+    accountStatus: r.student.user.status,
+    hasPayments: r._count.payments + r._count.paymentInstallments > 0,
+  }));
+}
+
+async function enrollmentInBatch(batchId, enrollmentIdParam) {
+  const enrollmentId = positiveId(enrollmentIdParam, "enrollment ID");
+  const enrollment = await prisma.enrollment.findUnique({
+    where: { enrollmentId },
+    include: { _count: { select: { payments: true, paymentInstallments: true } } },
+  });
+  if (!enrollment || enrollment.batchId !== batchId) throw httpError(404, "This student is not in this batch");
+  return enrollment;
+}
+
+/**
+ * Change a student's place in a batch: status, access, team, or move them to another batch of
+ * the same course (their payments and installments go with them).
+ * PATCH /api/batches/:batchId/students/:enrollmentId { status?, accessStatus?, team?, targetBatchId? }
+ */
+async function updateBatchStudent(batchIdParam, enrollmentIdParam, inputData = {}) {
+  const batch = await getBatchById(batchIdParam);
+  const enrollment = await enrollmentInBatch(batch.batchId, enrollmentIdParam);
+  if (!inputData || typeof inputData !== "object") throw httpError(400, "Request body is required");
+
+  const data = {};
+  if (inputData.status !== undefined) {
+    const status = String(inputData.status || "").trim().toUpperCase();
+    if (!ALLOWED_ENROLLMENT_STATUSES.includes(status)) {
+      throw httpError(400, `Invalid enrollment status. Allowed values are: ${ALLOWED_ENROLLMENT_STATUSES.join(", ")}`);
+    }
+    data.status = status;
+  }
+  if (inputData.accessStatus !== undefined) {
+    const access = String(inputData.accessStatus || "").trim().toUpperCase();
+    if (!ALLOWED_ENROLLMENT_ACCESS_STATUSES.includes(access)) {
+      throw httpError(400, `Invalid access status. Allowed values are: ${ALLOWED_ENROLLMENT_ACCESS_STATUSES.join(", ")}`);
+    }
+    data.accessStatus = access;
+  }
+  if (inputData.team !== undefined && inputData.team !== null && inputData.team !== "") {
+    data.team = normalizeTeam(inputData.team);
+  }
+
+  let target = null;
+  if (inputData.targetBatchId !== undefined && inputData.targetBatchId !== null && inputData.targetBatchId !== "") {
+    const targetBatchId = positiveId(inputData.targetBatchId, "target batch");
+    if (targetBatchId !== batch.batchId) {
+      target = await batchRepository.getBatchById(targetBatchId);
+      if (!target) throw httpError(404, "The batch to move to was not found");
+      if (target.courseId !== batch.courseId) throw httpError(400, "A student can only be moved to a batch of the same course");
+      if (await batchRepository.getBatchEnrollment(enrollment.studentId, targetBatchId)) {
+        throw httpError(409, `The student is already in ${target.batchName}`);
+      }
+      const occupied = await batchRepository.countBatchActiveEnrollments(targetBatchId);
+      if (occupied >= target.capacity) throw httpError(409, `${target.batchName} is full (${target.capacity} students)`);
+      data.batchId = targetBatchId;
+    }
+  }
+
+  if (Object.keys(data).length === 0) throw httpError(400, "Nothing to update");
+  const updated = await prisma.enrollment.update({ where: { enrollmentId: enrollment.enrollmentId }, data });
+
+  // Moved into a batch with a WhatsApp group: invite them to that group
+  if (target?.whatsappGroupUrl) {
+    const student = await batchRepository.getStudentById(enrollment.studentId);
+    if (student?.user?.email) {
+      groupInviteService
+        .sendInvites([{ email: student.user.email, fullName: student.user.fullName }], {
+          groupLabel: `${target.course?.courseName ? target.course.courseName + " - " : ""}${target.batchName}`,
+          whatsappUrl: target.whatsappGroupUrl,
+        })
+        .catch((err) => console.error("[batch] WhatsApp group invite failed:", err.message));
+    }
+  }
+  return updated;
+}
+
+/**
+ * Take a student out of a batch. Only when they have no payments or installments in it, because
+ * removing the enrolment would delete those records; such a student can be suspended or moved instead.
+ * DELETE /api/batches/:batchId/students/:enrollmentId
+ */
+async function removeBatchStudent(batchIdParam, enrollmentIdParam) {
+  const batch = await getBatchById(batchIdParam);
+  const enrollment = await enrollmentInBatch(batch.batchId, enrollmentIdParam);
+  if (enrollment._count.payments + enrollment._count.paymentInstallments > 0) {
+    throw httpError(
+      409,
+      "This student has payments in this batch, so they cannot be removed. Move them to another batch or set them to Suspended instead."
+    );
+  }
+  await prisma.courseRegistration.updateMany({ where: { enrollmentId: enrollment.enrollmentId }, data: { enrollmentId: null } });
+  await prisma.enrollment.delete({ where: { enrollmentId: enrollment.enrollmentId } });
+  return { enrollmentId: enrollment.enrollmentId };
+}
+
 const MONTHS = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
 
 /**
@@ -791,6 +943,9 @@ module.exports = {
   updateBatchDetails,
   sendBatchGroupLink,
   deleteBatch,
+  listBatchStudents,
+  updateBatchStudent,
+  removeBatchStudent,
   ALLOWED_ACCESS_STATUSES,
   ALLOWED_BATCH_STATUSES,
   ALLOWED_BATCH_TYPES,

@@ -33,6 +33,15 @@ router.get(
   batchController.getBatchById
 );
 
+// GET /api/batches/:batchId/students - the students in a batch (ADMIN)
+router.get("/:batchId/students", authenticateToken, authorizeRoles("ADMIN"), batchController.listBatchStudents);
+
+// PATCH /api/batches/:batchId/students/:enrollmentId - change a student's status/access/team or move them (ADMIN)
+router.patch("/:batchId/students/:enrollmentId", authenticateToken, authorizeRoles("ADMIN"), batchController.updateBatchStudent);
+
+// DELETE /api/batches/:batchId/students/:enrollmentId - take a student out of a batch (ADMIN)
+router.delete("/:batchId/students/:enrollmentId", authenticateToken, authorizeRoles("ADMIN"), batchController.removeBatchStudent);
+
 // POST /api/batches/:batchId/students - Authenticated, ADMIN-only (LMS-BATCH-03)
 router.post(
   "/:batchId/students",

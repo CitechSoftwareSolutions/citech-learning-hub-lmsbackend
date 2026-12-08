@@ -250,7 +250,41 @@ async function suggestBatchName(req, res, next) {
   }
 }
 
+/** GET /api/batches/:batchId/students - the students in a batch */
+async function listBatchStudents(req, res) {
+  try {
+    const data = await batchService.listBatchStudents(req.params.batchId);
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    return sendError(res, error, "Error listing batch students:");
+  }
+}
+
+/** PATCH /api/batches/:batchId/students/:enrollmentId - change status/access/team, or move to another batch */
+async function updateBatchStudent(req, res) {
+  try {
+    const data = await batchService.updateBatchStudent(req.params.batchId, req.params.enrollmentId, req.body);
+    const moved = data.batchId !== Number(req.params.batchId);
+    return res.status(200).json({ success: true, message: moved ? "Student moved" : "Student updated", data });
+  } catch (error) {
+    return sendError(res, error, "Error updating batch student:");
+  }
+}
+
+/** DELETE /api/batches/:batchId/students/:enrollmentId - take a student out of a batch */
+async function removeBatchStudent(req, res) {
+  try {
+    const data = await batchService.removeBatchStudent(req.params.batchId, req.params.enrollmentId);
+    return res.status(200).json({ success: true, message: "Student removed from the batch", data });
+  } catch (error) {
+    return sendError(res, error, "Error removing batch student:");
+  }
+}
+
 module.exports = {
+  listBatchStudents,
+  updateBatchStudent,
+  removeBatchStudent,
   suggestBatchName,
   updateBatch,
   updateBatchGroupLink,

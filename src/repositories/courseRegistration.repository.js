@@ -101,7 +101,8 @@ async function listForAdmin({ status, courseId, needsAttention, search, skip, ta
 
 /**
  * A group batch a newly paid student can join: active, open for access, not
- * finished and with a free place. The batch starting latest is preferred.
+ * finished and with a free place. The latest batch (the one created last) is
+ * preferred; when it is full the next newest with a free place is used.
  */
 async function findOpenGroupBatch(tx, courseId, now) {
   const batches = await tx.batch.findMany({
@@ -112,8 +113,13 @@ async function findOpenGroupBatch(tx, courseId, now) {
       OR: [{ endDate: null }, { endDate: { gte: now } }],
       NOT: { batchName: { startsWith: "Individual - " } },
     },
-    orderBy: [{ startDate: { sort: "desc", nulls: "last" } }, { batchId: "desc" }],
-    select: { batchId: true, batchName: true, capacity: true, _count: { select: { enrollments: true } } },
+    orderBy: [{ createdAt: "desc" }, { batchId: "desc" }],
+    select: {
+      batchId: true,
+      batchName: true,
+      capacity: true,
+      _count: { select: { enrollments: { where: { status: { in: ["ACTIVE", "SUSPENDED"] } } } } },
+    },
   });
   return batches.find((b) => b._count.enrollments < b.capacity) || null;
 }

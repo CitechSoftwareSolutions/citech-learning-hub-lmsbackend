@@ -42,6 +42,7 @@ async function getBatches({ where = {}, orderBy = { createdAt: "desc" } } = {}) 
           courseName: true,
         },
       },
+      _count: { select: { enrollments: { where: { status: { in: ["ACTIVE", "SUSPENDED"] } } } } },
     },
   });
 }
@@ -66,6 +67,7 @@ async function getBatchById(batchId) {
           status: true,
         },
       },
+      _count: { select: { enrollments: { where: { status: { in: ["ACTIVE", "SUSPENDED"] } } } } },
     },
   });
 }
