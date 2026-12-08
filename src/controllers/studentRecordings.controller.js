@@ -144,6 +144,7 @@ async function getStudentRecordings(req, res) {
         duration_label: durationLabel,
         module_id: m.moduleId,
         module_name: m.module?.moduleName || "",
+        course_id: m.module?.course?.courseId ?? null,
         course_name: m.module?.course?.courseName || "",
         category: m.module?.moduleName
           ? m.module.moduleName.includes(":")
@@ -158,9 +159,42 @@ async function getStudentRecordings(req, res) {
       };
     });
 
+    // The student's courses, so the page can ask "which course?" first (as Course Materials does).
+    // Every course they can open is listed, with or without recordings yet.
+    const enrollments = await prisma.enrollment.findMany({
+      where: { studentId, accessStatus: "OPEN", status: { in: ["ACTIVE", "COMPLETED"] } },
+      orderBy: { enrolledAt: "desc" },
+      select: {
+        batch: {
+          select: {
+            batchName: true,
+            course: { select: { courseId: true, courseName: true, coverImageKey: true, durationWeeks: true } },
+          },
+        },
+      },
+    });
+    const countByCourse = new Map();
+    for (const r of formattedRecordings) {
+      if (r.course_id !== null) countByCourse.set(r.course_id, (countByCourse.get(r.course_id) || 0) + 1);
+    }
+    const courses = [];
+    for (const e of enrollments) {
+      const c = e.batch?.course;
+      if (!c || courses.some((x) => x.course_id === c.courseId)) continue;
+      courses.push({
+        course_id: c.courseId,
+        course_name: c.courseName,
+        cover_image_key: c.coverImageKey || null,
+        duration_weeks: c.durationWeeks || null,
+        batch_name: e.batch.batchName,
+        recording_count: countByCourse.get(c.courseId) || 0,
+      });
+    }
+
     return res.json({
       success: true,
       data: {
+        courses,
         student_name: student?.user?.fullName || "",
         student_code: student?.studentCode || (student?.studentId ? `STU-${student.studentId}` : ""),
         student_id: student?.studentCode || (student?.studentId ? `STU-${student.studentId}` : ""),

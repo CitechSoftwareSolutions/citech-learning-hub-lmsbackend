@@ -518,18 +518,29 @@ async function getStudentById(idParam, requestingUser) {
     throw error;
   }
 
+  // What each enrollment's course costs this student: the offer price they registered at (when it
+  // still applies), else the main price for their team, else the course price. The same rule the
+  // payment flow uses, so the balance shown is the balance they can pay.
+  const withPrice = {
+    ...student,
+    enrollments: (student.enrollments || []).map((enrollment) => {
+      const due = coursePriceService.priceDue(enrollment);
+      return { ...enrollment, priceDue: due.amount, priceSource: due.source };
+    }),
+  };
+
   // The note on a payment extension is for admins only
   if (requestingUser && requestingUser.role === "STUDENT") {
     return {
-      ...student,
-      enrollments: (student.enrollments || []).map((enrollment) => ({
+      ...withPrice,
+      enrollments: withPrice.enrollments.map((enrollment) => ({
         ...enrollment,
         paymentInstallments: (enrollment.paymentInstallments || []).map(({ extensionNote, ...rest }) => rest),
       })),
     };
   }
 
-  return student;
+  return withPrice;
 }
 
 /**

@@ -280,6 +280,12 @@ async function findStudentById(studentId) {
           accessStatus: true,
           status: true,
           enrolledAt: true,
+          team: true,
+          // Price snapshot, so the fee shown is what this student owes (offer price included)
+          listPrice: true,
+          offerPrice: true,
+          priceLockedAt: true,
+          courseOffer: { select: { offerId: true, label: true, startsAt: true, endsAt: true, cancelledAt: true } },
           batch: {
             select: {
               batchId: true,
