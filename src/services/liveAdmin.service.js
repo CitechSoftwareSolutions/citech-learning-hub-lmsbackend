@@ -1,13 +1,16 @@
+const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const prisma = require("../config/db");
 const { BadRequestError, NotFoundError, ConflictError } = require("../utils/errors");
+const emailService = require("./email.service");
 
 /**
  * Admin side of the live classroom: lecturer accounts, which batches each lecturer
  * teaches, and which batches hold their classes in the live classroom.
  *
- * A lecturer is a User with role INSTRUCTOR plus an Instructor row. The admin sets the
- * first password and passes it on; the lecturer signs in to the LMS with it.
+ * A lecturer is a User with role INSTRUCTOR plus an Instructor row. The admin never sets a
+ * lecturer's password: like a student, the lecturer gets an email with a one-time link and
+ * chooses their own password on the login page. The admin can send a fresh link at any time.
  */
 
 const BCRYPT_SALT_ROUNDS = Number(process.env.BCRYPT_SALT_ROUNDS) || 12;
@@ -20,15 +23,30 @@ function clean(value, { label, required = false, max = 200 } = {}) {
   return text || null;
 }
 
-function parsePassword(value, { required }) {
-  if (value === undefined || value === null || value === "") {
-    if (required) throw new BadRequestError("Password is required");
-    return null;
+/** A one-time password for the set-password link; the lecturer replaces it on first sign-in */
+function temporaryPassword() {
+  return `Citech@${crypto.randomBytes(6).toString("hex")}!`;
+}
+
+/** Give the lecturer a fresh one-time password and email them the link to set their own */
+async function sendSetPasswordEmail(user, { resent }) {
+  const initialPassword = temporaryPassword();
+  await prisma.user.update({
+    where: { userId: user.userId },
+    data: { passwordHash: await bcrypt.hash(initialPassword, BCRYPT_SALT_ROUNDS) },
+  });
+  try {
+    const result = await emailService.sendLecturerSetPasswordEmail({
+      to: user.email,
+      fullName: user.fullName,
+      initialPassword,
+      resent,
+    });
+    return { sent: Boolean(result?.sent), error: result?.sent ? undefined : result?.error };
+  } catch (err) {
+    console.error("[liveAdmin] set-password email failed:", err.message);
+    return { sent: false, error: err.message };
   }
-  const text = String(value);
-  if (text.length < 8) throw new BadRequestError("Password must be at least 8 characters long");
-  if (text.length > 128) throw new BadRequestError("Password must be at most 128 characters long");
-  return text;
 }
 
 function formatLecturer(instructor) {
@@ -89,12 +107,11 @@ async function createLecturer(body = {}) {
   if (!EMAIL_PATTERN.test(email)) throw new BadRequestError("Enter a valid email address");
   const phone = clean(body.phone, { label: "Phone", max: 30 });
   const specialization = clean(body.specialization, { label: "Subject", max: 200 });
-  const password = parsePassword(body.password, { required: true });
-
   const existing = await prisma.user.findUnique({ where: { email } });
   if (existing) throw new ConflictError("An account with this email address already exists");
 
-  const passwordHash = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
+  // Nobody knows this password: the set-password email replaces it straight away
+  const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString("hex"), BCRYPT_SALT_ROUNDS);
   const created = await prisma.user.create({
     data: {
       fullName,
@@ -107,7 +124,19 @@ async function createLecturer(body = {}) {
     },
     include: { instructor: true },
   });
-  return formatLecturer(await getLecturer(created.instructor.instructorId));
+  const emailResult = await sendSetPasswordEmail(created, { resent: false });
+  return { ...formatLecturer(await getLecturer(created.instructor.instructorId)), setPasswordEmail: emailResult };
+}
+
+/** Send the lecturer a new set-password link (their current password stops working) */
+async function resendSetPasswordEmail(instructorId) {
+  const lecturer = await getLecturer(instructorId);
+  if (lecturer.user.status !== "ACTIVE") throw new BadRequestError("Activate this lecturer before sending a set-password email");
+  const emailResult = await sendSetPasswordEmail(
+    { userId: lecturer.userId, email: lecturer.user.email, fullName: lecturer.user.fullName },
+    { resent: true }
+  );
+  return { ...formatLecturer(lecturer), setPasswordEmail: emailResult };
 }
 
 async function updateLecturer(instructorId, body = {}) {
@@ -121,8 +150,9 @@ async function updateLecturer(instructorId, body = {}) {
     if (!["ACTIVE", "INACTIVE"].includes(status)) throw new BadRequestError("Status must be ACTIVE or INACTIVE");
     userData.status = status;
   }
-  const password = parsePassword(body.password, { required: false });
-  if (password) userData.passwordHash = await bcrypt.hash(password, BCRYPT_SALT_ROUNDS);
+  if (body.password !== undefined) {
+    throw new BadRequestError("Lecturers set their own password. Send them a set-password email instead.");
+  }
   if (body.specialization !== undefined) {
     instructorData.specialization = clean(body.specialization, { label: "Subject", max: 200 });
   }
@@ -231,6 +261,7 @@ module.exports = {
   listLecturers,
   createLecturer,
   updateLecturer,
+  resendSetPasswordEmail,
   setLecturerBatches,
   listBatches,
 };

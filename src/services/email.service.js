@@ -1525,6 +1525,52 @@ CITECH Learning Hub
   }
 
   /**
+   * A new lecturer account: the lecturer opens the link and sets their own password.
+   * The link carries a one-time temporary password, the same way the student welcome email does;
+   * the login page then asks for a new password before going any further.
+   * @param {Object} params
+   * @param {string} params.to
+   * @param {string} params.fullName
+   * @param {string} params.initialPassword - one-time password, replaced on first sign-in
+   * @param {boolean} [params.resent] - the admin sent a fresh link to an existing lecturer
+   */
+  async sendLecturerSetPasswordEmail({ to, fullName, initialPassword, resent = false }) {
+    const query = new URLSearchParams({ email: to, initial: initialPassword }).toString();
+    const setPasswordUrl = `${FRONTEND_URL.replace(/\/$/, "")}/login?${query}`;
+    const subject = resent ? "Set your CITECH Learning Hub password" : "Your CITECH Learning Hub lecturer account";
+    const intro = resent
+      ? "Here is a new link to set the password for your lecturer account. Any earlier link no longer works."
+      : "A lecturer account has been created for you on the CITECH Learning Hub LMS. Open the link below and choose your own password to get started.";
+    const html = this._mockExamEmailHtml({
+      title: resent ? "Set Your Password" : "Welcome to CITECH Learning Hub",
+      fullName,
+      introHtml: escapeHtml(intro),
+      boxTitle: "Your account",
+      rows: [
+        ["Sign-in email", escapeHtml(to), true],
+        ["Role", "Lecturer"],
+      ],
+      button: { label: "Set My Password", url: setPasswordUrl },
+      footerHtml:
+        "After you set your password you can sign in any time with your email and that password. " +
+        "If the button does not work, copy this link into your browser: " +
+        escapeHtml(setPasswordUrl),
+    });
+    const text = `Dear ${fullName},
+
+${intro}
+
+Set your password: ${setPasswordUrl}
+
+Your sign-in email is ${to}. After you set your password, sign in with your email and that password.
+
+Regards,
+CITECH Learning Hub
+    `;
+    return this._sendMockExamEmail({ to, subject, html, text, label: "Lecturer set-password email" });
+  }
+
+  /**
    * An announcement from the institute, sent to the student's inbox as well as the portal.
    * @param {Object} params
    * @param {string} params.to

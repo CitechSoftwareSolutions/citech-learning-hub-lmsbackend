@@ -9,6 +9,7 @@ router.use(authenticateToken, authorizeRoles("ADMIN"));
 router.get("/lecturers", controller.listLecturers);
 router.post("/lecturers", controller.createLecturer);
 router.patch("/lecturers/:instructorId", controller.updateLecturer);
+router.post("/lecturers/:instructorId/set-password-email", controller.resendSetPasswordEmail);
 router.put("/lecturers/:instructorId/batches", controller.setLecturerBatches);
 router.get("/courses/:courseId/lecturers", controller.getCourseLecturers);
 router.put("/courses/:courseId/lecturers", controller.setCourseLecturers);
