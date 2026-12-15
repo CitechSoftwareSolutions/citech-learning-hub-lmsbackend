@@ -151,14 +151,21 @@ function situation(enrollment, at = new Date()) {
 function parsePaidAt(value, enrollment) {
   if (value === undefined || value === null || value === "") return new Date();
   const s = String(value).trim();
-  // A plain date is the academy's (Sri Lanka) day: record it at midday there
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(`${s}T12:00:00+05:30`) : new Date(s);
+  const today = new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  // Today means now. An earlier plain date is that (Sri Lanka) day at its end, but never before
+  // the student was enrolled: the price they agreed to is the one in force from then on.
+  let date;
+  if (s === today) date = new Date();
+  else if (/^\d{4}-\d{2}-\d{2}$/.test(s)) date = new Date(`${s}T23:59:00+05:30`);
+  else date = new Date(s);
   if (Number.isNaN(date.getTime())) throw new BadRequestError("Enter a valid payment date");
   if (date.getTime() > Date.now() + DAY_MS / 2) throw new BadRequestError("The payment date cannot be in the future");
   if (date.getTime() < new Date(enrollment.enrolledAt).getTime() - 60 * DAY_MS) {
     throw new BadRequestError("The payment date is too long before the student was enrolled");
   }
-  return date > new Date() ? new Date() : date;
+  if (date > new Date()) return new Date();
+  const enrolledAt = new Date(enrollment.enrolledAt);
+  return date < enrolledAt ? enrolledAt : date;
 }
 
 function describe(now, paymentType, enrollment) {
