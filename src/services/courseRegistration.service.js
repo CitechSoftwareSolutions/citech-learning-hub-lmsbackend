@@ -199,6 +199,9 @@ function formatAdminRegistration(reg) {
     enrollmentId: reg.enrollmentId,
     paymentId: reg.paymentId,
     needsAttention: reg.needsAttention,
+    bundleId: reg.bundleId ?? null,
+    bundleGroup: reg.bundleGroup ?? null,
+    bundleTitle: reg.bundle?.title ?? null,
     updatedAt: reg.updatedAt,
   };
 }
@@ -245,7 +248,7 @@ async function createRegistration(body = {}, { websiteUserId = null } = {}) {
   let existing = null;
   if (typeof body.reference === "string" && REFERENCE_PATTERN.test(body.reference)) {
     const candidate = await courseRegistrationRepository.findByReference(body.reference);
-    if (candidate && candidate.status !== "PAID" && candidate.courseId === courseId) existing = candidate;
+    if (candidate && candidate.status !== "PAID" && candidate.courseId === courseId && !candidate.bundleGroup) existing = candidate;
   }
   if (!existing) existing = await courseRegistrationRepository.findOpenRegistration(courseId, form.email);
 
@@ -280,11 +283,13 @@ async function createRegistration(body = {}, { websiteUserId = null } = {}) {
 }
 
 async function getRegistration(reference) {
-  return formatRegistration(await findOrThrow(reference));
+  const reg = await findOrThrow(reference);
+  const group = await bundleGroupOf(reg);
+  return group ? formatBundleRegistration(group) : formatRegistration(reg);
 }
 
-/** Provision the LMS side of a paid registration and send the emails (once) */
-async function completePaidRegistration(registrationId, { paymentMethod = "BANK_TRANSFER", transactionRef = null } = {}) {
+/** Provision the LMS side of a paid registration (account, enrollment, payment); sends no email */
+async function provisionPaid(registrationId, { paymentMethod = "BANK_TRANSFER", transactionRef = null } = {}) {
   // Prepared before the transaction: only used when no LMS account exists yet
   const password = `Citech@${crypto.randomBytes(3).toString("hex")}${Date.now().toString().slice(-3)}!`;
   const newAccount = {
@@ -293,10 +298,17 @@ async function completePaidRegistration(registrationId, { paymentMethod = "BANK_
     studentCode: await studentService.generateStudentCode(),
   };
 
-  const { registration, newlyPaid, account, batchName, whatsappUrl } = await courseRegistrationRepository.completePaid(
-    registrationId,
-    { newAccount, lockOfferPrice: coursePriceService.lockOfferPrice, paymentMethod, transactionRef }
-  );
+  return courseRegistrationRepository.completePaid(registrationId, {
+    newAccount,
+    lockOfferPrice: coursePriceService.lockOfferPrice,
+    paymentMethod,
+    transactionRef,
+  });
+}
+
+/** Provision the LMS side of a paid registration and send the emails (once) */
+async function completePaidRegistration(registrationId, options = {}) {
+  const { registration, newlyPaid, account, batchName, whatsappUrl } = await provisionPaid(registrationId, options);
   if (!newlyPaid) return registration;
 
   const fullName = [registration.firstName, registration.lastName].filter(Boolean).join(" ");
@@ -346,6 +358,143 @@ async function completePaidRegistration(registrationId, { paymentMethod = "BANK_
   return registration;
 }
 
+// ── Bundles ─────────────────────────────────────────────────────────────────
+//
+// A bundle purchase is one registration per course, sharing bundleGroup. The first of them
+// (lowest id) is the lead: the candidate's page, the bank slip and the emails go through it.
+
+/** Every registration of one bundle purchase, the lead first; null for a single-course registration */
+async function bundleGroupOf(reg) {
+  if (!reg?.bundleGroup) return null;
+  return courseRegistrationRepository.findBundleGroup(reg.bundleGroup);
+}
+
+/** "Bundle title (Course A + Course B)" */
+function bundleLabel(group) {
+  const title = group[0]?.bundle?.title || "Course bundle";
+  return `${title} (${group.map((r) => r.course?.courseName ?? "Course").join(" + ")})`;
+}
+
+/** What the whole bundle costs and what is due now */
+function bundleTotals(group) {
+  const sum = (pick) => Math.round(group.reduce((total, r) => total + Number(pick(r) ?? 0), 0) * 100) / 100;
+  return {
+    amount: sum((r) => r.amount),
+    amountDueNow: sum((r) => r.firstPaymentAmount ?? r.amount),
+    listTotal: sum((r) => r.listPrice ?? r.amount),
+  };
+}
+
+/** One page for the whole bundle: the lead's details with the bundle's totals and courses */
+function formatBundleRegistration(group) {
+  const lead = group[0];
+  const base = formatRegistration(lead);
+  const totals = bundleTotals(group);
+  const paymentType = lead.paymentType || "FULL_PAYMENT";
+
+  // Every course's parts fall due on the same days (30 days apart), so they add up by number
+  const merged = new Map();
+  for (const r of group) {
+    for (const part of splitFee({ paymentType, total: Number(r.amount), durationWeeks: r.course?.durationWeeks })) {
+      const row = merged.get(part.installmentNo) || { installmentNo: part.installmentNo, amount: 0, dueAfterDays: part.dueAfterDays };
+      row.amount = Math.round((row.amount + part.amount) * 100) / 100;
+      merged.set(part.installmentNo, row);
+    }
+  }
+
+  return {
+    ...base,
+    status: group.every((r) => r.status === "PAID") ? "PAID" : lead.status === "FAILED" ? "FAILED" : "PENDING",
+    courseName: lead.bundle?.title ?? "Course bundle",
+    courseLabel: bundleLabel(group),
+    amount: totals.amount,
+    amountDueNow: totals.amountDueNow,
+    installments: [...merged.values()].sort((a, b) => a.installmentNo - b.installmentNo),
+    bundle: {
+      bundleId: lead.bundleId,
+      title: lead.bundle?.title ?? "Course bundle",
+      listTotal: totals.listTotal,
+      discount: Math.round((totals.listTotal - totals.amount) * 100) / 100,
+      courses: group.map((r) => ({
+        courseId: r.courseId,
+        courseName: r.course?.courseName ?? "Course",
+        listPrice: Number(r.listPrice ?? r.amount),
+        amount: Number(r.amount),
+        amountDueNow: Number(r.firstPaymentAmount ?? r.amount),
+      })),
+    },
+  };
+}
+
+/**
+ * The slip of a bundle was approved: enrol the student in every course of the bundle, then
+ * send one email for the lot. Safe to run again: courses already done are skipped.
+ */
+async function completePaidBundle(leadRegistrationId, { paymentMethod = "BANK_TRANSFER", slipId = null } = {}) {
+  const lead = await courseRegistrationRepository.findById(leadRegistrationId);
+  const group = (await bundleGroupOf(lead)) || [lead];
+
+  const results = [];
+  for (const reg of group) {
+    results.push(
+      await provisionPaid(reg.registrationId, {
+        paymentMethod,
+        transactionRef: slipId ? `SLIP-R${slipId}-C${reg.courseId}` : `WEB-${reg.reference}`,
+      })
+    );
+  }
+  if (!results.some((r) => r.newlyPaid)) return formatBundleRegistration(await bundleGroupOf(lead) || [lead]);
+
+  const done = (await bundleGroupOf(lead)) || [lead];
+  const fullName = [lead.firstName, lead.lastName].filter(Boolean).join(" ");
+  const label = bundleLabel(done);
+  const totals = bundleTotals(done);
+  const created = results.find((r) => r.account?.created)?.account || null;
+  const studentCode = results.find((r) => r.account)?.account?.studentCode ?? null;
+  const batches = results.map((r) => r.batchName).filter(Boolean).join(", ") || null;
+  const whatsappUrl = results.find((r) => r.whatsappUrl)?.whatsappUrl || undefined;
+  const needsAttention = done.map((r) => r.needsAttention && `${r.course?.courseName}: ${r.needsAttention}`).filter(Boolean).join(" ") || null;
+
+  if (created) {
+    deliverInBackground("welcome", () => emailService.sendStudentWelcomeEmail({
+      to: lead.email,
+      fullName,
+      studentCode: created.studentCode,
+      initialPassword: created.password,
+      courseName: label,
+      batchName: batches || undefined,
+      whatsappUrl,
+    }));
+  } else if (studentCode) {
+    deliverInBackground("confirmation", () => emailService.sendCourseRegistrationConfirmation({
+      to: lead.email,
+      fullName,
+      courseLabel: label,
+      batchName: batches,
+      amount: totals.amountDueNow,
+      currencyCode: lead.currencyCode,
+      reference: lead.reference,
+      loginUrl: `${FRONTEND_URL.replace(/\/$/, "")}/login`,
+      whatsappUrl,
+    }));
+  }
+  if (needsAttention) console.warn(`[course-registration] bundle ${lead.bundleGroup} needs attention: ${needsAttention}`);
+  if (REGISTRATION_NOTIFY_EMAIL) {
+    deliverInBackground("admin notice", () => emailService.sendCourseRegistrationAdminNotice({
+      to: REGISTRATION_NOTIFY_EMAIL,
+      candidate: `${fullName} <${lead.email}>`,
+      courseLabel: label,
+      amount: totals.amountDueNow,
+      currencyCode: lead.currencyCode,
+      reference: lead.reference,
+      studentCode,
+      batchName: batches,
+      needsAttention,
+    }));
+  }
+  return formatBundleRegistration(done);
+}
+
 // ── Website (shared secret) ─────────────────────────────────────────────────
 
 /** Courses a website login has paid for, so the website can unlock its content */
@@ -383,6 +532,14 @@ module.exports = {
   createRegistration,
   getRegistration,
   completePaidRegistration,
+  completePaidBundle,
+  bundleGroupOf,
+  bundleLabel,
+  bundleTotals,
+  formatBundleRegistration,
+  parseForm,
+  parseOption,
+  deliverInBackground,
   findOrThrow,
   courseLabel,
   payLink,

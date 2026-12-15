@@ -6,6 +6,7 @@ const workshopController = require("../controllers/workshop.controller");
 const eventPassController = require("../controllers/eventPass.controller");
 const liveClassroomController = require("../controllers/liveClassroom.controller");
 const registrationSlipController = require("../controllers/registrationSlip.controller");
+const courseBundleController = require("../controllers/courseBundle.controller");
 const { handleSlipUpload } = require("../middleware/uploadSlip");
 
 // Routes reachable WITHOUT signing in. Everything here must return only data an
@@ -76,5 +77,14 @@ router.post("/course-registrations/:reference/slip", handleSlipUpload, registrat
 
 // GET /api/public/bank-details - the academy's bank account for transfers
 router.get("/bank-details", registrationSlipController.bankDetails);
+
+// GET /api/public/bundles - bundle offers running now
+router.get("/bundles", courseBundleController.listPublic);
+
+// GET /api/public/bundles/:bundleId - one running bundle offer
+router.get("/bundles/:bundleId", courseBundleController.getPublic);
+
+// POST /api/public/bundles/:bundleId/registrations - register for every course of a bundle (pay by slip)
+router.post("/bundles/:bundleId/registrations", courseBundleController.register);
 
 module.exports = router;

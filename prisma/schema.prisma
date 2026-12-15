@@ -319,26 +319,26 @@ model User {
   createdAt        DateTime   @default(now()) @map("created_at")
   updatedAt        DateTime   @updatedAt @map("updated_at")
 
-  student                Student?
-  instructor             Instructor?
-  notificationRecipients NotificationRecipient[]
-  createdNotifications   Notification[]            @relation("CreatedNotifications")
-  createdQuestionBank    QuestionBank[]            @relation("CreatedQuestionBank")
-  bulkUploadBatches      QuestionBulkUploadBatch[]
-  createdExams           Exam[]                    @relation("CreatedExams")
-  eligibilityUpdates     ExamEligibility[]         @relation("EligibilityUpdates")
-  createdAssignments     Assignment[]              @relation("CreatedAssignments")
-  gradedSubmissions      AssignmentSubmission[]    @relation("GradedSubmissions")
-  resolvedRecorrections  RecorrectionRequest[]     @relation("ResolvedRecorrections")
-  createdAttendance      AttendanceSession[]       @relation("CreatedAttendance")
-  lectureMaterials       LectureMaterial[]
-  finalMockResets        FinalMockAccess[]         @relation("FinalMockResets")
-  reviewedSlips          PaymentSlip[]             @relation("SlipReviewer")
-  reviewedFeedback       StudentFeedback[]         @relation("ReviewedFeedback")
-  createdMockExams       MockExam[]                @relation("CreatedMockExams")
-  createdWorkshops       Workshop[]                @relation("CreatedWorkshops")
-  createdCourseOffers    CourseOffer[]             @relation("CreatedCourseOffers")
-  reviewedRegistrationSlips RegistrationSlip[]    @relation("RegistrationSlipReviewer")
+  student                   Student?
+  instructor                Instructor?
+  notificationRecipients    NotificationRecipient[]
+  createdNotifications      Notification[]            @relation("CreatedNotifications")
+  createdQuestionBank       QuestionBank[]            @relation("CreatedQuestionBank")
+  bulkUploadBatches         QuestionBulkUploadBatch[]
+  createdExams              Exam[]                    @relation("CreatedExams")
+  eligibilityUpdates        ExamEligibility[]         @relation("EligibilityUpdates")
+  createdAssignments        Assignment[]              @relation("CreatedAssignments")
+  gradedSubmissions         AssignmentSubmission[]    @relation("GradedSubmissions")
+  resolvedRecorrections     RecorrectionRequest[]     @relation("ResolvedRecorrections")
+  createdAttendance         AttendanceSession[]       @relation("CreatedAttendance")
+  lectureMaterials          LectureMaterial[]
+  finalMockResets           FinalMockAccess[]         @relation("FinalMockResets")
+  reviewedSlips             PaymentSlip[]             @relation("SlipReviewer")
+  reviewedFeedback          StudentFeedback[]         @relation("ReviewedFeedback")
+  createdMockExams          MockExam[]                @relation("CreatedMockExams")
+  createdWorkshops          Workshop[]                @relation("CreatedWorkshops")
+  createdCourseOffers       CourseOffer[]             @relation("CreatedCourseOffers")
+  reviewedRegistrationSlips RegistrationSlip[]        @relation("RegistrationSlipReviewer")
 
   @@map("users")
 }
@@ -426,6 +426,7 @@ model Course {
   feedbacks           StudentFeedback[]
   offers              CourseOffer[]
   registrations       CourseRegistration[]
+  bundleCourses       CourseBundleCourse[]
 
   @@index([isFeatured, featuredAt])
   @@map("courses")
@@ -1215,22 +1216,22 @@ model CourseDeliveryOption {
 /// A course has at most one offer running or scheduled at a time (checked in the service).
 /// Offers are kept after they end so enrollments can still point at the offer they used.
 model CourseOffer {
-  offerId     Int       @id @default(autoincrement()) @map("offer_id")
-  courseId    Int       @map("course_id")
+  offerId         Int       @id @default(autoincrement()) @map("offer_id")
+  courseId        Int       @map("course_id")
   /// Optional public name, e.g. "Early Bird"
-  label       String?   @map("label") @db.VarChar(60)
-  startsAt    DateTime  @map("starts_at")
-  endsAt      DateTime  @map("ends_at")
+  label           String?   @map("label") @db.VarChar(60)
+  startsAt        DateTime  @map("starts_at")
+  endsAt          DateTime  @map("ends_at")
   /// Set when an admin ends the offer early
-  cancelledAt DateTime? @map("cancelled_at")
+  cancelledAt     DateTime? @map("cancelled_at")
   /// EARLY_BIRD runs until its end date; SEAT_LIMITED also stops once seatLimit students have paid
   offerType       OfferType @default(EARLY_BIRD) @map("offer_type")
   seatLimit       Int?      @map("seat_limit")
   /// Only students paying the whole fee at once get the offer price; installment plans pay the main price
   fullPaymentOnly Boolean   @default(true) @map("full_payment_only")
-  createdBy   Int?      @map("created_by")
-  createdAt   DateTime  @default(now()) @map("created_at")
-  updatedAt   DateTime  @updatedAt @map("updated_at")
+  createdBy       Int?      @map("created_by")
+  createdAt       DateTime  @default(now()) @map("created_at")
+  updatedAt       DateTime  @updatedAt @map("updated_at")
 
   course      Course             @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
   creator     User?              @relation("CreatedCourseOffers", fields: [createdBy], references: [userId], onDelete: SetNull)
@@ -1243,6 +1244,48 @@ model CourseOffer {
 
 /// The offer price for one format x mode of the course. Keyed by format and mode rather
 /// than deliveryOptionId because a course update re-creates its delivery option rows.
+/// A bundle offer: two or more courses bought together for less. The discount comes off the
+/// courses' combined fee, with one discount (and its own dates) for paying in full and
+/// another for paying in installments; either may be left out. Each course's share of the
+/// discount is in proportion to its fee.
+model CourseBundle {
+  bundleId                 Int                 @id @default(autoincrement()) @map("bundle_id")
+  title                    String              @map("title") @db.VarChar(120)
+  description              String?             @map("description") @db.VarChar(500)
+  /// Paying the whole bundle at once
+  fullDiscountType         BundleDiscountType? @map("full_discount_type")
+  fullDiscountValue        Decimal?            @map("full_discount_value") @db.Decimal(10, 2)
+  fullStartsAt             DateTime?           @map("full_starts_at")
+  fullEndsAt               DateTime?           @map("full_ends_at")
+  /// Paying in 2 installments or monthly
+  installmentDiscountType  BundleDiscountType? @map("installment_discount_type")
+  installmentDiscountValue Decimal?            @map("installment_discount_value") @db.Decimal(10, 2)
+  installmentStartsAt      DateTime?           @map("installment_starts_at")
+  installmentEndsAt        DateTime?           @map("installment_ends_at")
+  /// Set when an admin ends the bundle early
+  cancelledAt              DateTime?           @map("cancelled_at")
+  createdBy                Int?                @map("created_by")
+  createdAt                DateTime            @default(now()) @map("created_at")
+  updatedAt                DateTime            @updatedAt @map("updated_at")
+
+  courses       CourseBundleCourse[]
+  registrations CourseRegistration[]
+
+  @@map("course_bundles")
+}
+
+model CourseBundleCourse {
+  bundleId Int @map("bundle_id")
+  courseId Int @map("course_id")
+
+  bundle CourseBundle @relation(fields: [bundleId], references: [bundleId], onDelete: Cascade)
+  course Course       @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
+
+  @@id([bundleId, courseId])
+  @@index([courseId])
+  @@map("course_bundle_courses")
+}
+
 model CourseOfferPrice {
   offerPriceId Int          @id @default(autoincrement()) @map("offer_price_id")
   offerId      Int          @map("offer_id")
@@ -1429,59 +1472,65 @@ model MockExamBooking {
 /// Once paid, the candidate's LMS account is created (or their existing one linked),
 /// they are enrolled and the payment is recorded against the enrollment.
 model CourseRegistration {
-  registrationId Int                      @id @default(autoincrement()) @map("registration_id")
+  registrationId     Int                      @id @default(autoincrement()) @map("registration_id")
   /// Unguessable id handed to the candidate's browser; public endpoints look registrations up by it
-  reference      String                   @unique @default(uuid()) @map("reference")
-  courseId       Int                      @map("course_id")
+  reference          String                   @unique @default(uuid()) @map("reference")
+  courseId           Int                      @map("course_id")
   /// The delivery option chosen: together they are the student's team
-  format         CourseFormat             @map("format")
-  mode           DeliveryMode             @map("mode")
-  firstName      String                   @map("first_name")
-  lastName       String?                  @map("last_name")
-  email          String                   @map("email")
-  phone          String?                  @map("phone")
-  dob            DateTime?                @map("dob")
-  country        String?                  @map("country")
-  address        String?                  @map("address")
+  format             CourseFormat             @map("format")
+  mode               DeliveryMode             @map("mode")
+  firstName          String                   @map("first_name")
+  lastName           String?                  @map("last_name")
+  email              String                   @map("email")
+  phone              String?                  @map("phone")
+  dob                DateTime?                @map("dob")
+  country            String?                  @map("country")
+  address            String?                  @map("address")
   /// What the candidate pays; re-quoted before each payment attempt (an offer may end)
-  amount         Decimal                  @map("amount") @db.Decimal(10, 2)
-  currencyCode   String                   @map("currency_code") @db.VarChar(3)
+  amount             Decimal                  @map("amount") @db.Decimal(10, 2)
+  currencyCode       String                   @map("currency_code") @db.VarChar(3)
   /// Price snapshot copied to the enrollment when paid
-  listPrice      Decimal?                 @map("list_price") @db.Decimal(10, 2)
-  offerPrice     Decimal?                 @map("offer_price") @db.Decimal(10, 2)
-  courseOfferId  Int?                     @map("course_offer_id")
+  listPrice          Decimal?                 @map("list_price") @db.Decimal(10, 2)
+  offerPrice         Decimal?                 @map("offer_price") @db.Decimal(10, 2)
+  courseOfferId      Int?                     @map("course_offer_id")
   /// How the candidate chose to pay: the full fee, 2 installments or monthly
-  paymentType    CoursePaymentType        @default(FULL_PAYMENT) @map("payment_type")
+  paymentType        CoursePaymentType        @default(FULL_PAYMENT) @map("payment_type")
   /// What is due now: the whole fee, or the first installment (the slip pays this)
-  firstPaymentAmount Decimal?             @map("first_payment_amount") @db.Decimal(10, 2)
-  status         CourseRegistrationStatus @default(PENDING) @map("status")
+  firstPaymentAmount Decimal?                 @map("first_payment_amount") @db.Decimal(10, 2)
+  status             CourseRegistrationStatus @default(PENDING) @map("status")
   /// The latest payment gateway order started for this registration
-  orderId        String?                  @unique @map("order_id")
+  orderId            String?                  @unique @map("order_id")
   /// When the latest payment attempt was started (keeps an offer price that ends mid-payment)
-  checkoutAt     DateTime?                @map("checkout_at")
-  paidAt         DateTime?                @map("paid_at")
+  checkoutAt         DateTime?                @map("checkout_at")
+  paidAt             DateTime?                @map("paid_at")
   /// The website login (NextAuth user id) that made the registration, if signed in
-  websiteUserId  String?                  @map("website_user_id")
+  websiteUserId      String?                  @map("website_user_id")
   /// Set once paid
-  studentId      Int?                     @map("student_id")
-  enrollmentId   Int?                     @map("enrollment_id")
-  paymentId      Int?                     @unique @map("payment_id")
+  studentId          Int?                     @map("student_id")
+  enrollmentId       Int?                     @map("enrollment_id")
+  paymentId          Int?                     @unique @map("payment_id")
   /// True when payment created a brand-new LMS login (credentials were emailed)
-  newAccount     Boolean                  @default(false) @map("new_account")
+  newAccount         Boolean                  @default(false) @map("new_account")
   /// Why a paid registration could not be enrolled automatically (an admin must act)
-  needsAttention String?                  @map("needs_attention")
-  createdAt      DateTime                 @default(now()) @map("created_at")
-  updatedAt      DateTime                 @updatedAt @map("updated_at")
+  needsAttention     String?                  @map("needs_attention")
+  /// Bought as part of a bundle: every course of one bundle purchase shares bundleGroup,
+  /// and the slip is sent once, on the first of them (the lead)
+  bundleId           Int?                     @map("bundle_id")
+  bundleGroup        String?                  @map("bundle_group") @db.VarChar(36)
+  createdAt          DateTime                 @default(now()) @map("created_at")
+  updatedAt          DateTime                 @updatedAt @map("updated_at")
 
-  course     Course      @relation(fields: [courseId], references: [courseId], onDelete: Restrict)
-  student    Student?    @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
-  enrollment Enrollment? @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: SetNull)
-  payment    Payment?    @relation(fields: [paymentId], references: [paymentId], onDelete: SetNull)
+  course     Course             @relation(fields: [courseId], references: [courseId], onDelete: Restrict)
+  bundle     CourseBundle?      @relation(fields: [bundleId], references: [bundleId], onDelete: SetNull)
+  student    Student?           @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
+  enrollment Enrollment?        @relation(fields: [enrollmentId], references: [enrollmentId], onDelete: SetNull)
+  payment    Payment?           @relation(fields: [paymentId], references: [paymentId], onDelete: SetNull)
   slips      RegistrationSlip[]
 
   @@index([courseId, status])
   @@index([email])
   @@index([websiteUserId, status])
+  @@index([bundleGroup])
   @@map("course_registrations")
 }
 
@@ -1657,8 +1706,8 @@ model WorkshopBooking {
   createdAt        DateTime              @default(now()) @map("created_at")
   updatedAt        DateTime              @updatedAt @map("updated_at")
 
-  workshop Workshop @relation(fields: [workshopId], references: [workshopId], onDelete: Restrict)
-  student  Student? @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
+  workshop Workshop           @relation(fields: [workshopId], references: [workshopId], onDelete: Restrict)
+  student  Student?           @relation(fields: [studentId], references: [studentId], onDelete: SetNull)
   slips    RegistrationSlip[]
 
   @@unique([workshopId, slotNumber])
@@ -1863,6 +1912,11 @@ model RegistrationSlip {
   @@index([courseRegistrationId])
   @@index([workshopBookingId])
   @@map("registration_slips")
+}
+
+enum BundleDiscountType {
+  AMOUNT
+  PERCENT
 }
 
 enum OfferType {

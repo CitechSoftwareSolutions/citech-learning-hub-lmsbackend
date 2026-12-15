@@ -1,6 +1,7 @@
 const prisma = require("../config/db");
 const slipStorage = require("./slipStorage.service");
 const courseRegistrationService = require("./courseRegistration.service");
+const courseBundleService = require("./courseBundle.service");
 const workshopService = require("./workshop.service");
 const bankTransferEmails = require("./bankTransferEmails.service");
 const { detectSlipFileType } = require("../utils/fileSignature");
@@ -83,7 +84,10 @@ async function createSlip(data, stored) {
 
 /** The website candidate uploads the slip for their course registration */
 async function uploadForRegistration(reference, file, body = {}) {
-  const reg = await courseRegistrationService.findOrThrow(reference);
+  const found = await courseRegistrationService.findOrThrow(reference);
+  const group = await courseRegistrationService.bundleGroupOf(found);
+  if (group) return uploadForBundle(group, file, body);
+  const reg = found;
   if (reg.status === "PAID") throw new ConflictError("This registration is already confirmed");
   await assertNoPendingSlip({ courseRegistrationId: reg.registrationId });
   const note = cleanNote(body.note);
@@ -129,6 +133,57 @@ async function uploadForRegistration(reference, file, body = {}) {
     })
   );
   return courseRegistrationService.getRegistration(reg.reference);
+}
+
+/** One slip for a whole bundle purchase: kept on the lead registration, for the bundle's total due now */
+async function uploadForBundle(group, file, body = {}) {
+  const lead = group[0];
+  if (group.every((r) => r.status === "PAID")) throw new ConflictError("This registration is already confirmed");
+  await courseBundleService.assertPayable(group);
+  await assertNoPendingSlip({ courseRegistrationId: lead.registrationId });
+  const note = cleanNote(body.note);
+  const totals = courseRegistrationService.bundleTotals(group);
+  const stored = await storeFile(file);
+  await createSlip(
+    {
+      kind: KINDS.COURSE,
+      courseRegistrationId: lead.registrationId,
+      amount: totals.amountDueNow,
+      currencyCode: lead.currencyCode,
+      note,
+    },
+    stored
+  );
+  await prisma.courseRegistration.updateMany({
+    where: { bundleGroup: lead.bundleGroup, status: { not: "PAID" } },
+    data: { checkoutAt: new Date(), status: "PENDING" },
+  });
+
+  const itemLabel = courseRegistrationService.bundleLabel(group);
+  deliver("slip received", () =>
+    bankTransferEmails.sendSlipReceived({
+      to: lead.email,
+      fullName: fullNameOf(lead),
+      itemLabel,
+      kindLabel: "Course bundle",
+      amount: totals.amountDueNow,
+      currencyCode: lead.currencyCode,
+      reference: lead.reference,
+      statusUrl: courseRegistrationService.payLink(lead),
+    })
+  );
+  deliver("admin notice", () =>
+    bankTransferEmails.sendSlipAdminNotice({
+      to: REGISTRATION_NOTIFY_EMAIL,
+      candidate: `${fullNameOf(lead)} <${lead.email}>`,
+      itemLabel,
+      kindLabel: "Course bundle",
+      amount: totals.amountDueNow,
+      currencyCode: lead.currencyCode,
+      reviewUrl: reviewUrl(),
+    })
+  );
+  return courseRegistrationService.getRegistration(lead.reference);
 }
 
 /**
@@ -184,7 +239,12 @@ async function uploadForWorkshopBooking(reference, file, body = {}, { studentId 
 // ── Admin ──────────────────────────────────────────────────────────────────
 
 const INCLUDE = {
-  courseRegistration: { include: { course: { select: { courseId: true, courseName: true } } } },
+  courseRegistration: {
+    include: {
+      course: { select: { courseId: true, courseName: true } },
+      bundle: { select: { bundleId: true, title: true, courses: { select: { course: { select: { courseName: true } } } } } },
+    },
+  },
   workshopBooking: { include: { workshop: { select: { workshopId: true, title: true, startsAt: true } } } },
   reviewer: { select: { userId: true, fullName: true } },
 };
@@ -210,7 +270,15 @@ function toAdminDto(slip) {
     candidate: who
       ? { fullName: fullNameOf(who), email: who.email, phone: who.phone ?? null }
       : { fullName: null, email: null, phone: null },
-    item: reg
+    item: reg?.bundleGroup
+      ? {
+          type: "Bundle",
+          title: reg.bundle?.title ?? "Course bundle",
+          detail: `${(reg.bundle?.courses || []).map((c) => c.course.courseName).sort().join(" + ")} · ${reg.format === "PHYSICAL" ? "Physical" : "Online"} · ${reg.mode === "INDIVIDUAL" ? "Individual" : "Group"}`,
+          reference: reg.reference,
+          status: reg.status,
+        }
+      : reg
       ? { type: "Course", title: reg.course?.courseName ?? "Course", detail: `${reg.format === "PHYSICAL" ? "Physical" : "Online"} · ${reg.mode === "INDIVIDUAL" ? "Individual" : "Group"}`, reference: reg.reference, status: reg.status }
       : booking
         ? { type: "Workshop", title: booking.workshop?.title ?? "Workshop", detail: booking.workshop?.startsAt ?? null, reference: booking.reference, status: booking.status }
@@ -287,10 +355,15 @@ async function approve(slipId, adminUserId) {
     if (!reg) throw new NotFoundError("The registration for this slip no longer exists");
     await markReviewed(slip.slipId, "APPROVED", adminUserId, null);
     await undoReviewOnFailure(slip.slipId, () =>
-      courseRegistrationService.completePaidRegistration(reg.registrationId, {
-        paymentMethod: BANK_TRANSFER_METHOD,
-        transactionRef: `SLIP-R${slip.slipId}`,
-      })
+      reg.bundleGroup
+        ? courseRegistrationService.completePaidBundle(reg.registrationId, {
+            paymentMethod: BANK_TRANSFER_METHOD,
+            slipId: slip.slipId,
+          })
+        : courseRegistrationService.completePaidRegistration(reg.registrationId, {
+            paymentMethod: BANK_TRANSFER_METHOD,
+            transactionRef: `SLIP-R${slip.slipId}`,
+          })
     );
   }
   return toAdminDto(await loadSlip(slip.slipId));
@@ -311,8 +384,8 @@ async function reject(slipId, adminUserId, body = {}) {
       bankTransferEmails.sendSlipRejected({
         to: reg.email,
         fullName: fullNameOf(reg),
-        itemLabel: courseRegistrationService.courseLabel(reg),
-        kindLabel: "Course",
+        itemLabel: reg.bundleGroup ? reg.bundle?.title ?? "Course bundle" : courseRegistrationService.courseLabel(reg),
+        kindLabel: reg.bundleGroup ? "Course bundle" : "Course",
         reason,
         reference: reg.reference,
         uploadUrl: courseRegistrationService.payLink(reg),

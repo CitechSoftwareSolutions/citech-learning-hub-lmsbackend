@@ -19,7 +19,7 @@ async function findCourse(courseId) {
   return prisma.course.findUnique({ where: { courseId }, select: courseSelect });
 }
 
-const withCourse = { course: { select: courseSelect } };
+const withCourse = { course: { select: courseSelect }, bundle: { select: { bundleId: true, title: true } } };
 
 const latestSlip = { slips: { orderBy: { uploadedAt: "desc" }, take: 1 } };
 
@@ -39,10 +39,29 @@ async function update(registrationId, data) {
   return prisma.courseRegistration.update({ where: { registrationId }, data, include: withCourse });
 }
 
-/** An unpaid registration by the same person for the same course, to reuse */
+/** Every registration of one bundle purchase, the lead (first made) first */
+async function findBundleGroup(bundleGroup) {
+  return prisma.courseRegistration.findMany({
+    where: { bundleGroup },
+    include: { ...withCourse, ...latestSlip },
+    orderBy: { registrationId: "asc" },
+  });
+}
+
+/** An unpaid bundle purchase of this bundle by the same person, to reuse */
+async function findOpenBundleGroup(bundleId, email) {
+  const lead = await prisma.courseRegistration.findFirst({
+    where: { bundleId, bundleGroup: { not: null }, status: { not: PAID }, email: { equals: email, mode: "insensitive" } },
+    orderBy: { createdAt: "desc" },
+    select: { bundleGroup: true },
+  });
+  return lead ? findBundleGroup(lead.bundleGroup) : null;
+}
+
+/** An unpaid single-course registration by the same person for the same course, to reuse */
 async function findOpenRegistration(courseId, email) {
   return prisma.courseRegistration.findFirst({
-    where: { courseId, status: { not: PAID }, email: { equals: email, mode: "insensitive" } },
+    where: { courseId, bundleGroup: null, status: { not: PAID }, email: { equals: email, mode: "insensitive" } },
     orderBy: { createdAt: "desc" },
   });
 }
@@ -189,6 +208,7 @@ async function completePaid(registrationId, { newAccount, lockOfferPrice, paymen
 
     // 2. The enrollment
     let enrollment = null;
+    let createdEnrollment = false;
     let batchName = null;
     let whatsappUrl = null;
     if (student) {
@@ -232,6 +252,7 @@ async function completePaid(registrationId, { newAccount, lockOfferPrice, paymen
             },
             include: { batch: { select: { batchName: true, whatsappGroupUrl: true } } },
           });
+          createdEnrollment = true;
         }
       }
       batchName = enrollment?.batch?.batchName || null;
@@ -251,7 +272,10 @@ async function completePaid(registrationId, { newAccount, lockOfferPrice, paymen
           paidAt: now,
         },
       });
-      if (reg.offerPrice !== null && reg.checkoutAt) {
+      if (reg.bundleId && reg.offerPrice !== null && createdEnrollment) {
+        // A bundle price was checked when the slip was sent (while the bundle ran): keep it for good
+        await tx.enrollment.update({ where: { enrollmentId: enrollment.enrollmentId }, data: { priceLockedAt: now } });
+      } else if (reg.offerPrice !== null && reg.checkoutAt) {
         await lockOfferPrice(tx, enrollment.enrollmentId, reg.checkoutAt);
       }
 
@@ -311,6 +335,8 @@ module.exports = {
   create,
   update,
   findOpenRegistration,
+  findBundleGroup,
+  findOpenBundleGroup,
   findPaidRegistration,
   isEmailEnrolledInCourse,
   listPaidForWebsiteUser,
