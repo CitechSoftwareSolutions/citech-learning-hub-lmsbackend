@@ -1,4 +1,5 @@
 const courseRepository = require("../repositories/course.repository");
+const batchSchedule = require("./batchSchedule.service");
 const { findRunningOffer, offerPriceFor, offerEffectiveEnd } = require("../utils/coursePricing");
 const { FRONTEND_URL } = require("../config/env");
 
@@ -103,7 +104,7 @@ function toPublicOption(option, offer) {
   };
 }
 
-function toPublicCatalogueCourse(course, now = new Date()) {
+function toPublicCatalogueCourse(course, now = new Date(), schedules = []) {
   const overview = parseCourseOverview(course.description);
   const offer = course.isFree ? null : findRunningOffer(course.offers, now);
   // Free courses carry no prices, so a stale option row can never price one
@@ -145,6 +146,8 @@ function toPublicCatalogueCourse(course, now = new Date()) {
       ? []
       : ["FULL_PAYMENT", ...(course.paymentOptions || []).filter((o) => o.isEnabled && o.paymentType !== "FULL_PAYMENT").map((o) => o.paymentType)],
     courseCode: course.courseCode ?? null,
+    /** Schedules a Group student can choose (e.g. Weekends, Weekday evenings); empty = no choice */
+    schedules: course.isFree ? [] : schedules.map((s) => ({ label: s.label, details: s.details, startDate: s.startDate })),
   };
 }
 
@@ -155,7 +158,8 @@ function toPublicCatalogueCourse(course, now = new Date()) {
 async function listPublicCourses() {
   const courses = await courseRepository.getPublicCatalogueCourses();
   const now = new Date();
-  return courses.map((course) => toPublicCatalogueCourse(course, now));
+  const schedules = await batchSchedule.schedulesFor(courses.map((c) => c.courseId), { now });
+  return courses.map((course) => toPublicCatalogueCourse(course, now, schedules.get(course.courseId)));
 }
 
 /**
@@ -168,7 +172,8 @@ async function getPublicCourse(courseIdParam) {
   const courseId = parseCourseId(courseIdParam);
   const [course] = await courseRepository.getPublicCatalogueCourses({ courseId });
   if (!course) throw httpError("Course not found", 404);
-  return toPublicCatalogueCourse(course);
+  const schedules = await batchSchedule.schedulesFor([course.courseId]);
+  return toPublicCatalogueCourse(course, new Date(), schedules.get(course.courseId));
 }
 
 module.exports = {

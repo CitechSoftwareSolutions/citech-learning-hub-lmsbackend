@@ -444,6 +444,11 @@ model Batch {
   status           BatchStatus  @map("status")
   /// Invite link of the batch's WhatsApp group; emailed to every student registered in the batch
   whatsappGroupUrl String?      @map("whatsapp_group_url")
+  /// The timetable students choose when registering, e.g. "Weekends"; batches of different
+  /// courses with the same label run on the same schedule (bundles join them together)
+  scheduleLabel    String?      @map("schedule_label") @db.VarChar(60)
+  /// When this batch meets, e.g. "Saturday 9:00-12:00"
+  scheduleDetails  String?      @map("schedule_details") @db.VarChar(300)
   createdAt        DateTime     @default(now()) @map("created_at")
 
   course              Course               @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
@@ -1275,8 +1280,10 @@ model CourseBundle {
 }
 
 model CourseBundleCourse {
-  bundleId Int @map("bundle_id")
-  courseId Int @map("course_id")
+  bundleId    Int     @map("bundle_id")
+  courseId    Int     @map("course_id")
+  /// Courses of one bundle sharing a choiceGroup are alternatives: the student picks one
+  choiceGroup String? @map("choice_group") @db.VarChar(60)
 
   bundle CourseBundle @relation(fields: [bundleId], references: [bundleId], onDelete: Cascade)
   course Course       @relation(fields: [courseId], references: [courseId], onDelete: Cascade)
@@ -1517,6 +1524,8 @@ model CourseRegistration {
   /// and the slip is sent once, on the first of them (the lead)
   bundleId           Int?                     @map("bundle_id")
   bundleGroup        String?                  @map("bundle_group") @db.VarChar(36)
+  /// The schedule chosen (a batch scheduleLabel); the student joins an open batch with it
+  scheduleLabel      String?                  @map("schedule_label") @db.VarChar(60)
   createdAt          DateTime                 @default(now()) @map("created_at")
   updatedAt          DateTime                 @updatedAt @map("updated_at")
 

@@ -1,4 +1,5 @@
 const prisma = require("../config/db");
+const { openGroupBatchWhere } = require("../services/batchSchedule.service");
 const { splitFee, scheduleFrom, PLAN_NAMES } = require("../utils/registrationInstallments");
 
 const PAID = "PAID";
@@ -51,7 +52,8 @@ async function findBundleGroup(bundleGroup) {
 /** An unpaid bundle purchase of this bundle by the same person, to reuse */
 async function findOpenBundleGroup(bundleId, email) {
   const lead = await prisma.courseRegistration.findFirst({
-    where: { bundleId, bundleGroup: { not: null }, status: { not: PAID }, email: { equals: email, mode: "insensitive" } },
+    // Bundles are paid by slip only, so FAILED marks a purchase the student replaced
+    where: { bundleId, bundleGroup: { not: null }, status: "PENDING", email: { equals: email, mode: "insensitive" } },
     orderBy: { createdAt: "desc" },
     select: { bundleGroup: true },
   });
@@ -121,16 +123,15 @@ async function listForAdmin({ status, courseId, needsAttention, search, skip, ta
 /**
  * A group batch a newly paid student can join: active, open for access, not
  * finished and with a free place. The latest batch (the one created last) is
- * preferred; when it is full the next newest with a free place is used.
+ * preferred; when it is full the next newest with a free place is used. When the
+ * student chose a schedule, only batches with that schedule label are used.
  */
-async function findOpenGroupBatch(tx, courseId, now) {
+async function findOpenGroupBatch(tx, courseId, now, scheduleLabel = null) {
   const batches = await tx.batch.findMany({
     where: {
+      ...openGroupBatchWhere(now),
       courseId,
-      status: "ACTIVE",
-      accessStatus: "OPEN",
-      OR: [{ endDate: null }, { endDate: { gte: now } }],
-      NOT: { batchName: { startsWith: "Individual - " } },
+      ...(scheduleLabel ? { scheduleLabel: { equals: scheduleLabel, mode: "insensitive" } } : {}),
     },
     orderBy: [{ createdAt: "desc" }, { batchId: "desc" }],
     select: {
@@ -233,8 +234,9 @@ async function completePaid(registrationId, { newAccount, lockOfferPrice, paymen
           });
           batchId = batch.batchId;
         } else {
-          const batch = await findOpenGroupBatch(tx, reg.courseId, now);
+          const batch = await findOpenGroupBatch(tx, reg.courseId, now, reg.scheduleLabel);
           if (batch) batchId = batch.batchId;
+          else if (reg.scheduleLabel) needsAttention = `No open ${reg.scheduleLabel} batch with a free place; assign the student to a batch.`;
           else needsAttention = "No open group batch with a free place; assign the student to a batch.";
         }
 

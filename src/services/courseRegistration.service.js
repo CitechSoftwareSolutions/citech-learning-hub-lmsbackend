@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const batchSchedule = require("./batchSchedule.service");
 const bcrypt = require("bcryptjs");
 const courseRegistrationRepository = require("../repositories/courseRegistration.repository");
 const coursePriceService = require("./coursePrice.service");
@@ -159,6 +160,8 @@ function formatRegistration(reg) {
     mode: reg.mode,
     feeKey: `${reg.format}_${reg.mode}`,
     optionLabel: optionLabel(reg),
+    /** The schedule chosen, e.g. "Weekends"; null when there was no choice */
+    scheduleLabel: reg.scheduleLabel ?? null,
     firstName: reg.firstName,
     lastName: reg.lastName,
     email: reg.email,
@@ -236,6 +239,11 @@ async function createRegistration(body = {}, { websiteUserId = null } = {}) {
 
   const course = await courseRegistrationRepository.findCourse(courseId);
   const price = await quote(course, option, parsePaymentType(body.paymentType, course));
+  // Group places join a batch: the student picks its schedule when the course offers more than one
+  const scheduleLabel =
+    option.mode === "GROUP"
+      ? batchSchedule.pickSchedule(body.scheduleLabel, (await batchSchedule.schedulesFor([courseId])).get(courseId))
+      : null;
 
   if (await courseRegistrationRepository.isEmailEnrolledInCourse(form.email, courseId)) {
     throw new ConflictError("You are already enrolled in this course. Please sign in to the LMS.");
@@ -256,6 +264,7 @@ async function createRegistration(body = {}, { websiteUserId = null } = {}) {
     ...form,
     ...option,
     ...price,
+    scheduleLabel,
     currencyCode: course.currencyCode.toUpperCase(),
     ...(websiteUserId ? { websiteUserId: String(websiteUserId).slice(0, 100) } : {}),
   };
@@ -270,9 +279,12 @@ async function createRegistration(body = {}, { websiteUserId = null } = {}) {
       itemLabel: courseLabel(reg),
       kindLabel: "Course",
       amount: Number(reg.firstPaymentAmount ?? reg.amount),
-      extraRows: reg.paymentType && reg.paymentType !== "FULL_PAYMENT"
-        ? [["Payment plan", `${PLAN_NAMES[reg.paymentType]} (total ${reg.currencyCode} ${Number(reg.amount).toLocaleString("en-US")})`]]
-        : [],
+      extraRows: [
+        ...(reg.scheduleLabel ? [["Schedule", reg.scheduleLabel]] : []),
+        ...(reg.paymentType && reg.paymentType !== "FULL_PAYMENT"
+          ? [["Payment plan", `${PLAN_NAMES[reg.paymentType]} (total ${reg.currencyCode} ${Number(reg.amount).toLocaleString("en-US")})`]]
+          : []),
+      ],
       currencyCode: reg.currencyCode,
       reference: reg.reference,
       uploadUrl: payLink(reg),

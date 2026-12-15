@@ -14,6 +14,32 @@ const ALLOWED_BATCH_TYPES = ["CORE_THEORY", "RAPID_REVISION"];
  * @param {object} inputData
  * @returns {Promise<object>}
  */
+/**
+ * A batch's schedule: the label students choose ("Weekends") and when it meets.
+ * Empty values clear it. Returns only the fields that were sent.
+ */
+function parseSchedule(input = {}) {
+  const out = {};
+  const clean = (value, label, max) => {
+    if (value === null || value === undefined) return null;
+    if (typeof value !== "string") {
+      const error = new Error(`${label} must be text`);
+      error.statusCode = 400;
+      throw error;
+    }
+    const text = value.replace(/\s+/g, " ").trim();
+    if (text.length > max) {
+      const error = new Error(`${label} must be at most ${max} characters`);
+      error.statusCode = 400;
+      throw error;
+    }
+    return text || null;
+  };
+  if (input.scheduleLabel !== undefined) out.scheduleLabel = clean(input.scheduleLabel, "Schedule name", 60);
+  if (input.scheduleDetails !== undefined) out.scheduleDetails = clean(input.scheduleDetails, "Schedule times", 300);
+  return out;
+}
+
 async function createBatch(inputData) {
   if (!inputData || typeof inputData !== "object" || Array.isArray(inputData)) {
     const error = new Error("Request body is required");
@@ -215,6 +241,7 @@ async function createBatch(inputData) {
     accessStatus: normalizedAccessStatus,
     status: normalizedStatus,
     whatsappGroupUrl: parseWhatsappGroupUrl(whatsappGroupUrl),
+    ...parseSchedule(inputData),
   };
 
   return await batchRepository.createBatch(batchPayload);
@@ -679,6 +706,7 @@ async function updateBatchDetails(batchIdParam, inputData = {}) {
     data.status = status;
   }
   if (inputData.whatsappGroupUrl !== undefined) data.whatsappGroupUrl = parseWhatsappGroupUrl(inputData.whatsappGroupUrl);
+  Object.assign(data, parseSchedule(inputData));
 
   if (Object.keys(data).length === 0) fail("Nothing to update");
   await batchRepository.updateBatch(batch.batchId, data);

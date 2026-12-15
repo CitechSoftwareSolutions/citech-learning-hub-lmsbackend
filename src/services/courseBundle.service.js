@@ -4,6 +4,7 @@ const pricing = require("../utils/bundlePricing");
 const courseRegistrationService = require("./courseRegistration.service");
 const courseRegistrationRepository = require("../repositories/courseRegistration.repository");
 const bankTransferEmails = require("./bankTransferEmails.service");
+const batchSchedule = require("./batchSchedule.service");
 const { PLAN_NAMES, PAYMENT_TYPES, splitFee } = require("../utils/registrationInstallments");
 const { BadRequestError, NotFoundError, ConflictError } = require("../utils/errors");
 
@@ -15,6 +16,8 @@ const { BadRequestError, NotFoundError, ConflictError } = require("../utils/erro
  *           can be edited at any time (students who already registered keep the price they
  *           got), ended early, or deleted while nobody has registered for it. Its courses are
  *           fixed once someone has registered.
+ *           Courses can be put in a "choose one" group (e.g. Programming: C or Python): the
+ *           student takes exactly one course of each group, plus every course outside a group.
  * Website - running bundles are listed; registering creates one course registration per
  *           course (sharing a bundleGroup), priced at the course's share of the discount. One
  *           bank slip pays for the lot, and approving it enrols the student in every course.
@@ -49,9 +52,49 @@ const optionLabel = (key) => {
   return `${FORMAT_LABELS[format] ?? format} · ${MODE_LABELS[mode] ?? mode}`;
 };
 
-/** The bundle's courses in a stable order (by name), which also decides who takes the rounding */
-const coursesOf = (bundle) =>
-  bundle.courses.map((bc) => bc.course).sort((a, b) => a.courseName.localeCompare(b.courseName) || a.courseId - b.courseId);
+const byName = (a, b) => a.courseName.localeCompare(b.courseName) || a.courseId - b.courseId;
+
+/** Every course of the bundle, alternatives included, in a stable order (by name) */
+const coursesOf = (bundle) => bundle.courses.map((bc) => bc.course).sort(byName);
+
+/**
+ * The bundle's slots: courses every student takes, and "choose one" groups.
+ * @returns {{ fixed: object[], groups: Array<{ label: string, courses: object[] }> }}
+ */
+function slotsOf(bundle) {
+  const fixed = [];
+  const groups = new Map();
+  for (const bc of bundle.courses) {
+    const label = bc.choiceGroup ? bc.choiceGroup.trim() : "";
+    if (!label) {
+      fixed.push(bc.course);
+      continue;
+    }
+    const key = batchSchedule.keyOf(label);
+    if (!groups.has(key)) groups.set(key, { label, courses: [] });
+    groups.get(key).courses.push(bc.course);
+  }
+  const list = [...groups.values()]
+    .map((g) => ({ ...g, courses: g.courses.sort(byName) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+  return { fixed: fixed.sort(byName), groups: list };
+}
+
+/** The courses a student takes for one pick per group; also decides who takes the rounding */
+const selectionOf = (slots, picks) => [...slots.fixed, ...picks].sort(byName);
+
+/** What the bundle shows by default: the first course of each group */
+const defaultSelection = (bundle) => {
+  const slots = slotsOf(bundle);
+  return selectionOf(slots, slots.groups.map((g) => g.courses[0]));
+};
+
+/** Every combination a student could choose */
+function allSelections(slots) {
+  let combos = [[]];
+  for (const g of slots.groups) combos = combos.flatMap((picked) => g.courses.map((c) => [...picked, c]));
+  return combos.map((picks) => selectionOf(slots, picks));
+}
 
 // ── Parsing ─────────────────────────────────────────────────────────────────
 
@@ -115,6 +158,29 @@ async function parseBundle(body = {}) {
   if (new Set(courses.map((c) => c.currencyCode.toUpperCase())).size > 1) {
     throw new BadRequestError("All courses in a bundle must use the same currency");
   }
+  // "Choose one" groups: { [courseId]: "Programming" }
+  const rawGroups = body.choiceGroups && typeof body.choiceGroups === "object" ? body.choiceGroups : {};
+  const links = courseIds.map((courseId) => {
+    const raw = rawGroups[courseId] ?? rawGroups[String(courseId)];
+    const label = raw === undefined || raw === null ? "" : String(raw).replace(/\s+/g, " ").trim();
+    if (label.length > 60) throw new BadRequestError("A choice group name must be at most 60 characters");
+    return { courseId, choiceGroup: label || null };
+  });
+  const slots = slotsOf({ courses: links.map((l) => ({ ...l, course: courses.find((c) => c.courseId === l.courseId) })) });
+  for (const g of slots.groups) {
+    if (g.courses.length < 2) {
+      throw new BadRequestError(`The choice "${g.label}" has only one course. Add another course to it, or clear its name.`);
+    }
+  }
+  if (slots.fixed.length + slots.groups.length < 2) {
+    throw new BadRequestError("A student must get at least 2 courses from the bundle. Add a course outside the choice groups.");
+  }
+  const selections = allSelections(slots);
+  // One spelling per group (the first one typed)
+  for (const l of links) {
+    if (l.choiceGroup) l.choiceGroup = slots.groups.find((g) => batchSchedule.keyOf(g.label) === batchSchedule.keyOf(l.choiceGroup)).label;
+  }
+
   const options = pricing.commonOptions(courses);
   if (options.length === 0) {
     throw new BadRequestError(
@@ -129,14 +195,16 @@ async function parseBundle(body = {}) {
     throw new BadRequestError("Not every course in the bundle allows installment payments, so the installment discount cannot be used");
   }
 
-  // The discount must leave something to pay for every study option
+  // The discount must leave something to pay for every study option and every choice
   for (const [name, discount] of [["full payment", full], ["installment", installment]]) {
     if (!discount) continue;
     for (const key of options) {
       const [format, mode] = key.split("_");
-      const price = pricing.priceWith(discount, courses, format, mode);
-      if (!price || !(price.total > 0)) {
-        throw new BadRequestError(`The ${name} discount is more than the ${optionLabel(key)} total (${price?.listTotal ?? 0})`);
+      for (const selection of selections) {
+        const price = pricing.priceWith(discount, selection, format, mode);
+        if (!price || !(price.total > 0)) {
+          throw new BadRequestError(`The ${name} discount is more than the ${optionLabel(key)} total (${price?.listTotal ?? 0})`);
+        }
       }
     }
   }
@@ -150,6 +218,7 @@ async function parseBundle(body = {}) {
 
   return {
     courseIds,
+    links,
     data: { title, description, ...sideFields("full", full), ...sideFields("installment", installment) },
   };
 }
@@ -189,8 +258,13 @@ function optionPrices(bundle, courses) {
   });
 }
 
+/** Each course's choice group, by course id */
+const groupOf = (bundle) => new Map(bundle.courses.map((bc) => [bc.courseId, bc.choiceGroup || null]));
+
 function formatAdmin(bundle, at = new Date()) {
   const courses = coursesOf(bundle);
+  const groups = groupOf(bundle);
+  const shown = defaultSelection(bundle);
   return {
     bundleId: bundle.bundleId,
     title: bundle.title,
@@ -198,22 +272,30 @@ function formatAdmin(bundle, at = new Date()) {
     status: pricing.bundleStatus(bundle, at),
     cancelledAt: bundle.cancelledAt,
     currencyCode: courses[0]?.currencyCode?.toUpperCase() ?? "LKR",
-    courses: courses.map((c) => ({ courseId: c.courseId, courseName: c.courseName, status: c.status })),
+    courses: courses.map((c) => ({ courseId: c.courseId, courseName: c.courseName, status: c.status, choiceGroup: groups.get(c.courseId) })),
     full: sideDto(bundle, "full", at),
     installment: sideDto(bundle, "installment", at),
     plans: pricing.commonPlans(courses),
-    options: optionPrices(bundle, courses),
+    /** Prices of the default choice (the first course of each choice group) */
+    options: optionPrices(bundle, shown),
+    hasChoices: slotsOf(bundle).groups.length > 0,
     registrationCount: bundle._count?.registrations ?? 0,
     createdAt: bundle.createdAt,
     updatedAt: bundle.updatedAt,
   };
 }
 
-/** What a website visitor may see: only the discounts running now */
-function formatPublic(bundle, at = new Date()) {
+/**
+ * What a website visitor may see: only the discounts running now.
+ * Totals are for the default choice; each course carries its own prices and schedules so the
+ * website can price the courses the student picks (the server checks it again on registering).
+ */
+function formatPublic(bundle, at = new Date(), schedules = new Map()) {
   const courses = coursesOf(bundle);
+  const groups = groupOf(bundle);
+  const slots = slotsOf(bundle);
   const running = (side) => pricing.isSideRunning(bundle, side, at);
-  const options = optionPrices(bundle, courses).map((o) => ({
+  const options = optionPrices(bundle, defaultSelection(bundle)).map((o) => ({
     feeKey: o.feeKey,
     label: o.label,
     listTotal: o.listTotal,
@@ -235,7 +317,19 @@ function formatPublic(bundle, at = new Date()) {
       courseName: c.courseName,
       durationWeeks: c.durationWeeks,
       coverImageKey: c.coverImageKey,
+      choiceGroup: groups.get(c.courseId),
+      /** The course's own fee for each study option */
+      prices: Object.fromEntries(
+        pricing.commonOptions(courses).map((key) => {
+          const [format, mode] = key.split("_");
+          return [key, pricing.coursePrice(c, format, mode)];
+        })
+      ),
+      /** Schedules its open batches offer (Group places) */
+      schedules: (schedules.get(c.courseId) || []).map((s) => ({ label: s.label, details: s.details, startDate: s.startDate })),
     })),
+    /** "Choose one" groups, e.g. { label: "Programming", courseIds: [3, 7] } */
+    choices: slots.groups.map((g) => ({ label: g.label, courseIds: g.courses.map((c) => c.courseId) })),
     options,
     full: side("full"),
     installment: side("installment") ? { ...side("installment"), plans: pricing.commonPlans(courses) } : null,
@@ -260,12 +354,12 @@ async function getForAdmin(bundleId) {
 }
 
 async function create(body, adminUserId) {
-  const { courseIds, data } = await parseBundle(body);
+  const { links, data } = await parseBundle(body);
   const bundle = await prisma.courseBundle.create({
     data: {
       ...data,
       createdBy: adminUserId ?? null,
-      courses: { create: courseIds.map((courseId) => ({ courseId })) },
+      courses: { create: links },
     },
     include: INCLUDE,
   });
@@ -275,19 +369,22 @@ async function create(body, adminUserId) {
 /** Change anything. Registered students keep their price; the courses are fixed once anyone has registered */
 async function update(bundleId, body) {
   const current = await load(bundleId);
-  const { courseIds, data } = await parseBundle(body);
-  const before = current.courses.map((c) => c.courseId).sort((a, b) => a - b);
-  const after = [...courseIds].sort((a, b) => a - b);
-  const coursesChanged = before.join(",") !== after.join(",");
+  const { links, data } = await parseBundle(body);
+  const signature = (list) =>
+    list
+      .map((l) => `${l.courseId}:${batchSchedule.keyOf(l.choiceGroup)}`)
+      .sort()
+      .join(",");
+  const coursesChanged = signature(current.courses) !== signature(links);
   if (coursesChanged && current._count.registrations > 0) {
-    throw new ConflictError("Students have already registered for this bundle, so its courses can no longer change");
+    throw new ConflictError("Students have already registered for this bundle, so its courses and choices can no longer change");
   }
   await prisma.$transaction([
     prisma.courseBundle.update({ where: { bundleId: current.bundleId }, data: { ...data, cancelledAt: null } }),
     ...(coursesChanged
       ? [
           prisma.courseBundleCourse.deleteMany({ where: { bundleId: current.bundleId } }),
-          prisma.courseBundleCourse.createMany({ data: courseIds.map((courseId) => ({ bundleId: current.bundleId, courseId })) }),
+          prisma.courseBundleCourse.createMany({ data: links.map((l) => ({ ...l, bundleId: current.bundleId })) }),
         ]
       : []),
   ]);
@@ -326,10 +423,11 @@ async function listPublic(at = new Date()) {
     orderBy: { createdAt: "desc" },
   });
   // Every course must still be open for registration
-  return bundles
+  const open = bundles
     .filter((b) => b.courses.every((bc) => bc.course.status === "ACTIVE" && !bc.course.isFree))
-    .filter((b) => pricing.commonOptions(coursesOf(b)).length > 0)
-    .map((b) => formatPublic(b, at));
+    .filter((b) => pricing.commonOptions(coursesOf(b)).length > 0);
+  const schedules = await batchSchedule.schedulesFor(open.flatMap((b) => b.courses.map((bc) => bc.courseId)), { now: at });
+  return open.map((b) => formatPublic(b, at, schedules));
 }
 
 async function getPublic(bundleId, at = new Date()) {
@@ -338,7 +436,8 @@ async function getPublic(bundleId, at = new Date()) {
   if (pricing.bundleStatus(bundle, at) !== "RUNNING" || !open) {
     throw new NotFoundError("This bundle offer is no longer available");
   }
-  return formatPublic(bundle, at);
+  const schedules = await batchSchedule.schedulesFor(bundle.courses.map((bc) => bc.courseId), { now: at });
+  return formatPublic(bundle, at, schedules);
 }
 
 /**
@@ -346,12 +445,26 @@ async function getPublic(bundleId, at = new Date()) {
  * course's share of the running discount. The candidate then pays by bank transfer and sends
  * one slip for the whole bundle.
  */
+/** The courses the student picked: one per choice group (body.choices = course ids) */
+function pickCourses(bundle, choices) {
+  const slots = slotsOf(bundle);
+  const picked = Array.isArray(choices) ? choices.map(Number).filter((id) => Number.isInteger(id) && id > 0) : [];
+  const picks = slots.groups.map((g) => {
+    const chosen = g.courses.filter((c) => picked.includes(c.courseId));
+    if (chosen.length !== 1) {
+      throw new BadRequestError(`Please choose one course for ${g.label}: ${g.courses.map((c) => c.courseName).join(" or ")}`);
+    }
+    return chosen[0];
+  });
+  return selectionOf(slots, picks);
+}
+
 async function register(bundleId, body = {}, { websiteUserId = null } = {}) {
   const bundle = await load(bundleId);
-  const courses = coursesOf(bundle);
   if (!bundle.courses.every((bc) => bc.course.status === "ACTIVE" && !bc.course.isFree)) {
     throw new NotFoundError("This bundle offer is no longer available");
   }
+  const courses = pickCourses(bundle, body.choices);
 
   const option = courseRegistrationService.parseOption(body);
   if (!option) throw new BadRequestError("Please choose a study option");
@@ -361,6 +474,12 @@ async function register(bundleId, body = {}, { websiteUserId = null } = {}) {
     throw new BadRequestError("This bundle does not offer that payment plan");
   }
   const form = courseRegistrationService.parseForm(body);
+
+  // Group places: one schedule for every course, from those all of the picked courses offer
+  const scheduleLabel =
+    option.mode === "GROUP"
+      ? batchSchedule.pickSchedule(body.scheduleLabel, await batchSchedule.commonSchedules(courses.map((c) => c.courseId)))
+      : null;
 
   const quote = pricing.quoteBundle({ bundle, courses, format: option.format, mode: option.mode, paymentType });
   if (!quote) {
@@ -381,9 +500,17 @@ async function register(bundleId, body = {}, { websiteUserId = null } = {}) {
   }
 
   // Coming back to the form updates the same unpaid bundle purchase, unless its slip is being checked
-  const existing = await courseRegistrationRepository.findOpenBundleGroup(bundle.bundleId, form.email);
+  let existing = await courseRegistrationRepository.findOpenBundleGroup(bundle.bundleId, form.email);
   if (existing && existing[0]?.slips?.[0]?.status === "PENDING") {
     throw new ConflictError("Your slip for this bundle is already waiting for approval. You will get an email once it is checked.");
+  }
+  // A different choice of courses starts a new purchase; the old unpaid one is closed
+  const sameCourses = (group) =>
+    group.map((r) => r.courseId).sort((a, b) => a - b).join(",") === courses.map((c) => c.courseId).sort((a, b) => a - b).join(",");
+  let abandoned = null;
+  if (existing && !sameCourses(existing)) {
+    abandoned = existing.map((r) => r.registrationId);
+    existing = null;
   }
 
   const currencyCode = courses[0].currencyCode.toUpperCase();
@@ -397,6 +524,7 @@ async function register(bundleId, body = {}, { websiteUserId = null } = {}) {
     courseOfferId: null,
     paymentType,
     firstPaymentAmount: splitFee({ paymentType, total: line.price, durationWeeks: course.durationWeeks })[0].amount,
+    scheduleLabel,
     checkoutAt: null,
     status: "PENDING",
     bundleId: bundle.bundleId,
@@ -405,6 +533,9 @@ async function register(bundleId, body = {}, { websiteUserId = null } = {}) {
 
   const group = existing?.[0]?.bundleGroup || crypto.randomUUID();
   await prisma.$transaction(async (tx) => {
+    if (abandoned) {
+      await tx.courseRegistration.updateMany({ where: { registrationId: { in: abandoned }, status: "PENDING" }, data: { status: "FAILED" } });
+    }
     for (const course of courses) {
       const line = quote.courses.find((l) => l.courseId === course.courseId);
       const fields = fieldsFor(course, line);
@@ -426,6 +557,7 @@ async function register(bundleId, body = {}, { websiteUserId = null } = {}) {
         amount: view.amountDueNow,
         extraRows: [
           ["Study option", optionLabel(`${option.format}_${option.mode}`)],
+          ...(scheduleLabel ? [["Schedule", scheduleLabel]] : []),
           ...(paymentType !== "FULL_PAYMENT"
             ? [["Payment plan", `${PLAN_NAMES[paymentType]} (total ${currencyCode} ${view.amount.toLocaleString("en-US")})`]]
             : []),

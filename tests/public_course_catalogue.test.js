@@ -16,7 +16,8 @@ require.cache[dbModulePath] = {
   id: dbModulePath,
   filename: dbModulePath,
   loaded: true,
-  exports: {},
+  // No batch has a schedule label, so courses offer no schedule choice
+  exports: { batch: { findMany: async () => [] } },
 };
 
 // 2. Import modules under test
@@ -125,6 +126,7 @@ const PUBLIC_KEYS = [
   "offer",
   "deliveryOptions",
   "paymentTypes",
+  "schedules",
   "courseCode",
 ].sort();
 

@@ -12,7 +12,8 @@ const assert = require("assert");
 
 // 1. Prevent src/config/db.js from instantiating pg.Pool or connecting anywhere
 const dbModulePath = require.resolve("../src/config/db");
-require.cache[dbModulePath] = { id: dbModulePath, filename: dbModulePath, loaded: true, exports: {} };
+// No batch has a schedule label, so courses offer no schedule choice
+require.cache[dbModulePath] = { id: dbModulePath, filename: dbModulePath, loaded: true, exports: { batch: { findMany: async () => [] } } };
 
 // 2. Replace the email service so no SMTP transporter is created on import
 const sent = [];
