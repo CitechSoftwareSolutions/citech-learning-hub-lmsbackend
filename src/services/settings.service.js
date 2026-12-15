@@ -1,6 +1,7 @@
 const bcrypt = require("bcryptjs");
 const settingsRepository = require("../repositories/settings.repository");
 const storageService = require("./storage.service");
+const bankTransfer = require("./bankTransfer.service");
 const { isValidEmail, normalizeEmail } = require("../utils/validation.util");
 
 /**
@@ -273,7 +274,18 @@ async function getSystemSettings() {
  * Save system settings
  */
 async function saveSystemSettings(settingsUpdate, userId) {
-  return await settingsRepository.saveSystemSettings(settingsUpdate, userId);
+  const update = { ...(settingsUpdate || {}) };
+  if (update.payment && typeof update.payment === "object") {
+    const payment = { ...update.payment };
+    // The single-account fields now come from the first account in the list
+    delete payment.bankName;
+    delete payment.bankBranch;
+    delete payment.bankAccountName;
+    delete payment.bankAccountNumber;
+    if (payment.bankAccounts !== undefined) Object.assign(payment, bankTransfer.prepareAccounts(payment.bankAccounts));
+    update.payment = payment;
+  }
+  return await settingsRepository.saveSystemSettings(update, userId);
 }
 
 /**
