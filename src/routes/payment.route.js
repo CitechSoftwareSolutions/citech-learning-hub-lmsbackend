@@ -1,5 +1,6 @@
 const express = require("express");
 const paymentController = require("../controllers/payment.controller");
+const manualPaymentService = require("../services/manualPayment.service");
 const { authenticate, authorize } = require("../middleware/auth.middleware");
 
 const router = express.Router();
@@ -15,6 +16,25 @@ router.get("/summary", paymentController.getPaymentSummary);
 router.get("/events", paymentController.getEventRevenue);
 router.get("/batch-summary", paymentController.getBatchSummary);
 router.get("/overdue", paymentController.getOverdueInstallments);
+
+// A payment the student made to the academy directly (cash, a checked bank transfer...)
+// GET  /api/payments/enrollments/:enrollmentId/record-options  what can be recorded now
+// POST /api/payments/enrollments/:enrollmentId/record          { paymentType?, paymentMethod, reference?, paidAt? }
+router.get("/enrollments/:enrollmentId/record-options", async (req, res, next) => {
+  try {
+    res.json({ status: "success", data: await manualPaymentService.getOptions(req.params.enrollmentId) });
+  } catch (error) {
+    next(error);
+  }
+});
+router.post("/enrollments/:enrollmentId/record", async (req, res, next) => {
+  try {
+    const data = await manualPaymentService.record(req.params.enrollmentId, req.body || {});
+    res.status(201).json({ status: "success", message: "Payment recorded", data });
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.get("/:id", paymentController.getPaymentById);
 router.post("/", paymentController.createPayment);
