@@ -29,6 +29,15 @@ enum CourseStatus {
   DRAFT
 }
 
+/// Who a course is for; the website groups its courses by this
+enum CourseCategory {
+  AFTER_OL
+  AFTER_AL
+  PROFESSIONAL
+  UNDERGRADUATE
+  POSTGRADUATE
+}
+
 enum AccessStatus {
   OPEN
   CLOSED
@@ -390,26 +399,28 @@ model Instructor {
 }
 
 model Course {
-  courseId      Int          @id @default(autoincrement()) @map("course_id")
-  courseName    String       @map("course_name")
+  courseId      Int             @id @default(autoincrement()) @map("course_id")
+  courseName    String          @map("course_name")
   /// Short reference used to name batches, e.g. PF -> PF-JAN-B01
-  courseCode    String?      @unique @map("course_code") @db.VarChar(10)
-  description   String?      @map("description")
-  price         Decimal      @map("price") @db.Decimal(10, 2)
-  durationWeeks Int          @map("duration_weeks")
-  status        CourseStatus @map("status")
-  currencyCode  String?      @map("currency_code") @db.VarChar(3)
+  courseCode    String?         @unique @map("course_code") @db.VarChar(10)
+  /// Null only on courses created before categories existed
+  category      CourseCategory? @map("category")
+  description   String?         @map("description")
+  price         Decimal         @map("price") @db.Decimal(10, 2)
+  durationWeeks Int             @map("duration_weeks")
+  status        CourseStatus    @map("status")
+  currencyCode  String?         @map("currency_code") @db.VarChar(3)
   /// Free courses carry no delivery prices or payment plans and are listed on the public free-courses page
-  isFree        Boolean      @default(false) @map("is_free")
+  isFree        Boolean         @default(false) @map("is_free")
   /// R2 object key of the cover image; served through GET /api/public/courses/:courseId/cover
-  coverImageKey String?      @map("cover_image_key")
+  coverImageKey String?         @map("cover_image_key")
   /// Where the physical classes are held; only set while the course offers a PHYSICAL format.
   /// Changing it notifies the course's enrolled students.
-  physicalVenue String?      @map("physical_venue")
+  physicalVenue String?         @map("physical_venue")
   /// Highlighted on the public website; featuredAt orders the highlighted courses (newest first)
-  isFeatured    Boolean      @default(false) @map("is_featured")
-  featuredAt    DateTime?    @map("featured_at")
-  createdAt     DateTime     @default(now()) @map("created_at")
+  isFeatured    Boolean         @default(false) @map("is_featured")
+  featuredAt    DateTime?       @map("featured_at")
+  createdAt     DateTime        @default(now()) @map("created_at")
 
   batches             Batch[]
   modules             Module[]

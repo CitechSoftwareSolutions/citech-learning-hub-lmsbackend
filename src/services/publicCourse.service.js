@@ -146,6 +146,8 @@ function toPublicCatalogueCourse(course, now = new Date(), schedules = []) {
       ? []
       : ["FULL_PAYMENT", ...(course.paymentOptions || []).filter((o) => o.isEnabled && o.paymentType !== "FULL_PAYMENT").map((o) => o.paymentType)],
     courseCode: course.courseCode ?? null,
+    /** AFTER_OL, AFTER_AL, PROFESSIONAL, UNDERGRADUATE or POSTGRADUATE; null when not set */
+    category: course.category ?? null,
     /** Schedules a Group student can choose (e.g. Weekends, Weekday evenings); empty = no choice */
     schedules: course.isFree ? [] : schedules.map((s) => ({ label: s.label, details: s.details, startDate: s.startDate })),
   };

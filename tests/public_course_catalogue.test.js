@@ -128,6 +128,7 @@ const PUBLIC_KEYS = [
   "paymentTypes",
   "schedules",
   "courseCode",
+  "category",
 ].sort();
 
 async function run() {

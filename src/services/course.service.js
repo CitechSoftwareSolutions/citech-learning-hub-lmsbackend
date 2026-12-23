@@ -4,6 +4,7 @@ const courseNotificationService = require("./courseNotification.service");
 const { parseOfferInput } = require("./courseOffer.service");
 
 const ALLOWED_COURSE_STATUSES = ["ACTIVE", "INACTIVE", "DRAFT"];
+const ALLOWED_COURSE_CATEGORIES = ["AFTER_OL", "AFTER_AL", "PROFESSIONAL", "UNDERGRADUATE", "POSTGRADUATE"];
 const ALLOWED_SORT_FIELDS = ["createdAt", "courseName", "price", "durationWeeks"];
 const ALLOWED_SORT_ORDERS = ["asc", "desc"];
 
@@ -11,6 +12,22 @@ const ALLOWED_DELIVERY_MODES = ["INDIVIDUAL", "GROUP"];
 const ALLOWED_COURSE_FORMATS = ["ONLINE", "PHYSICAL"];
 const ALLOWED_PAYMENT_TYPES = ["FULL_PAYMENT", "TWO_INSTALLMENTS", "MONTHLY"];
 const SUPPORTED_CURRENCIES = ["GBP", "USD", "EUR", "LKR"];
+
+/**
+ * The course's category (who it is for), or null when it is left empty.
+ * @param {unknown} value
+ * @returns {string|null}
+ */
+function parseCategory(value) {
+  if (value === undefined || value === null || value === "") return null;
+  const category = typeof value === "string" ? value.trim().toUpperCase() : "";
+  if (!ALLOWED_COURSE_CATEGORIES.includes(category)) {
+    const error = new Error(`Invalid course category. Allowed values are: ${ALLOWED_COURSE_CATEGORIES.join(", ")}`);
+    error.statusCode = 400;
+    throw error;
+  }
+  return category;
+}
 
 /**
  * Normalize a delivery option's format. Clients that predate formats send no
@@ -487,6 +504,7 @@ async function createCourse(inputData, userId = null) {
   const coursePayload = {
     courseName: normalizedCourseName,
     courseCode: parseCourseCode(courseCode) ?? null,
+    category: parseCategory(inputData.category),
     description: normalizedDescription,
     price: numericPrice,
     durationWeeks: normalizedDurationWeeks,
@@ -734,6 +752,7 @@ async function updateCourse(courseIdParam, inputData, userId = null) {
   const ALLOWED_UPDATE_FIELDS = [
     "courseName",
     "courseCode",
+    "category",
     "description",
     "price",
     "durationWeeks",
@@ -778,6 +797,8 @@ async function updateCourse(courseIdParam, inputData, userId = null) {
     sanitizedPayload.courseCode = parseCourseCode(inputData.courseCode);
     await assertCourseCodeFree(sanitizedPayload.courseCode, Number(courseIdParam));
   }
+
+  if (inputData.category !== undefined) sanitizedPayload.category = parseCategory(inputData.category);
 
   // 5. Validate & Normalize description
   if (inputData.description !== undefined) {

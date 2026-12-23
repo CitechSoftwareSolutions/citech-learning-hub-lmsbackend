@@ -594,6 +594,7 @@ async function getPublicCatalogueCourses({ courseId } = {}) {
       courseId: true,
       courseName: true,
       courseCode: true,
+      category: true,
       description: true,
       durationWeeks: true,
       currencyCode: true,
