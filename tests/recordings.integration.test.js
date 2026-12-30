@@ -35,6 +35,10 @@ process.env.DATABASE_URL = TEST_URL;
 process.env.JWT_ACCESS_SECRET = process.env.JWT_ACCESS_SECRET || "test-access-secret";
 process.env.JWT_REFRESH_SECRET = process.env.JWT_REFRESH_SECRET || "test-refresh-secret";
 
+// Uploaded files go to a temporary folder, never to the storage in .env
+for (const name of ["R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY"]) process.env[name] = "";
+process.env.FILE_STORAGE_DIR = require("fs").mkdtempSync(require("path").join(require("os").tmpdir(), "citech-rec-"));
+
 require("nodemailer").createTestAccount = async () => {
   throw new Error("offline in tests");
 };
@@ -327,6 +331,47 @@ async function main() {
     assert.strictEqual(row.moduleId, moduleB.moduleId);
     // back again for the student tests below
     expectStatus(await request("PUT", `/api/recordings/${firstId}`, { token: adminToken, body: { batch_id: batchA.batchId, module_id: moduleA.moduleId } }), 200);
+  });
+
+  await test("an uploaded video is saved, watched only by its own batch, replaced by a link, and cleaned up", async () => {
+    const start = await request("POST", "/api/recordings/uploads", { token: adminToken, body: { file_name: "class.mp4", file_size: 100 } });
+    expectStatus(start, 201);
+    const { upload_token } = start.json.data;
+    expectStatus(await create({ vimeo_video_id: undefined, upload_token, segments: [6] }), 400, "nothing uploaded yet");
+    const links = await request("POST", "/api/recordings/uploads/links", { token: adminToken, body: { upload_token, from: 0, count: 1 } });
+    const target = new URL(links.json.data.urls[0]);
+    assert.strictEqual((await fetch(base + target.pathname + target.search, { method: "PUT", body: "encrypted" })).status, 200);
+
+    const saved = await create({ vimeo_video_id: undefined, upload_token, segments: [6] });
+    expectStatus(saved, 201);
+    const id = saved.json.data.material_id;
+    assert.strictEqual(saved.json.data.source, "FILE");
+    assert.strictEqual(saved.json.data.duration_secs, 6);
+
+    for (const file of ["playlist.m3u8", "key"]) {
+      const status = async (token) =>
+        (await fetch(`${base}/api/stream/${id}/${file}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} })).status;
+      assert.strictEqual(await status(), 401, `${file}: signed out`);
+      assert.strictEqual(await status(students.Active.token), 200, `${file}: own batch`);
+      assert.strictEqual(await status(students.OtherBatch.token), 404, `${file}: other batch`);
+    }
+    const { streamPath } = await rowOf(id);
+    const storage = require("../src/services/storage.service");
+    assert.strictEqual((await storage.listPrefix(streamPath)).length, 2);
+
+    const swapped = await request("PUT", `/api/recordings/${id}`, { token: adminToken, body: { video_link_url: "https://youtu.be/dQw4w9WgXcQ", duration_secs: null } });
+    expectStatus(swapped, 200);
+    assert.strictEqual(swapped.json.data.source, "YOUTUBE");
+    assert.strictEqual(swapped.json.data.stream_url, null);
+    assert.strictEqual((await storage.listPrefix(streamPath)).length, 0, "the old video is gone from storage");
+    const seen = await request("GET", `/api/student-portal/recordings/${id}`, { token: students.Active.token });
+    assert.strictEqual(seen.json.data.recording.youtube_video_id, "dQw4w9WgXcQ");
+    assert.strictEqual(seen.json.data.recording.video_link_url, null);
+    expectStatus(await request("DELETE", `/api/recordings/${id}`, { token: adminToken }), 200);
+  });
+
+  await test("students cannot start uploads", async () => {
+    expectStatus(await request("POST", "/api/recordings/uploads", { token: students.Active.token, body: { file_name: "a.mp4", file_size: 1 } }), 403);
   });
 
   await test("deleting removes the recording", async () => {

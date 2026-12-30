@@ -1,6 +1,7 @@
 const prisma = require("../config/db");
 const paymentAccessService = require("../services/paymentAccess.service");
 const storageService = require("../services/storage.service");
+const { sourceOf, youtubeIdOf } = require("../services/recordingVideo.service");
 
 /**
  * The student a request is for: always the signed-in student. An administrator may look through one
@@ -41,27 +42,10 @@ function studentVisibleWhere(batchIds, now) {
     batchId: { in: batchIds },
     AND: [
       { OR: [{ deadlineAt: null }, { deadlineAt: { gt: now } }] },
-      // An uploaded video appears once it has been processed into encrypted streaming
+      // An uploaded video appears once its encrypted stream is ready
       { OR: [{ streamStatus: null }, { streamStatus: "READY" }] },
     ],
   };
-}
-
-/** The YouTube video id of a youtube.com / youtu.be link, or null */
-function youtubeId(link) {
-  try {
-    const u = new URL(link);
-    const host = u.hostname.replace(/^www\.|^m\./, "");
-    if (host === "youtu.be") return u.pathname.slice(1).split("/")[0] || null;
-    if (host === "youtube.com") {
-      if (u.searchParams.get("v")) return u.searchParams.get("v");
-      const m = u.pathname.match(/^\/(embed|live|shorts)\/([A-Za-z0-9_-]{6,})/);
-      return m ? m[2] : null;
-    }
-  } catch {
-    // not a link
-  }
-  return null;
 }
 
 function formatDuration(seconds) {
@@ -319,8 +303,10 @@ async function getStudentRecordingById(req, res) {
           vimeo_video_id: material.vimeoVideoId || null,
           /** Encrypted stream: played with the viewer's token in the Authorization header */
           stream_url: material.streamStatus === "READY" ? `/api/stream/${material.materialId}/playlist.m3u8` : null,
-          video_link_url: material.videoLinkUrl || null,
-          youtube_video_id: material.videoLinkUrl ? youtubeId(material.videoLinkUrl) : null,
+          source: sourceOf(material),
+          /** Only for a video that opens on another site (Zoom or another link) */
+          video_link_url: youtubeIdOf(material) ? null : material.videoLinkUrl || null,
+          youtube_video_id: youtubeIdOf(material),
           thumbnail_url: material.thumbnailUrl,
           duration_secs: material.durationSecs || 0,
           module_id: material.moduleId,

@@ -21,4 +21,14 @@ router.get("/*key", (req, res, next) => {
   }
 });
 
+// Pieces of an uploaded recording, sent to a signed upload link
+router.put("/*key", express.raw({ type: () => true, limit: "100mb" }), async (req, res) => {
+  try {
+    await storageService.saveLocalUpload([].concat(req.params.key).join("/"), req.query, req.body);
+    res.status(200).end();
+  } catch (err) {
+    res.status(err.statusCode || 500).json({ success: false, message: err.message });
+  }
+});
+
 module.exports = router;

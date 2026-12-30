@@ -96,6 +96,8 @@ function getS3Client() {
     s3Client = new S3Client({
       region: "auto",
       endpoint: env.R2.ENDPOINT,
+      // Otherwise a signed upload link carries the checksum of an empty body, and R2 refuses the real one
+      requestChecksumCalculation: "WHEN_REQUIRED",
       credentials: {
         accessKeyId: env.R2.ACCESS_KEY_ID,
         secretAccessKey: env.R2.SECRET_ACCESS_KEY,
@@ -295,29 +297,62 @@ async function getSignedDownloadUrl({ key, downloadFileName, inline = false, exp
   return await getSignedUrl(client, new GetObjectCommand(commandInput), { expiresIn: ttl });
 }
 
-/**
- * Store a file from disk under an exact key (used for HLS playlists and segments).
- * @param {string} key
- * @param {string} filePath
- * @param {string} contentType
- */
-async function putFileAtKey(key, filePath, contentType) {
+/** Store a small text object under an exact key */
+async function putText(key, text, contentType) {
+  if (!isR2Configured()) return writeLocalFile(key, Buffer.from(text, "utf8"));
+  await getS3Client().send(new PutObjectCommand({ Bucket: env.R2.BUCKET_NAME, Key: key, Body: text, ContentType: contentType }));
+}
+
+async function writeLocalFile(key, buffer) {
+  const target = localPath(key);
+  await fs.promises.mkdir(path.dirname(target), { recursive: true });
+  await fs.promises.writeFile(target, buffer);
+}
+
+/** A short-lived link a browser can PUT one file to, straight into storage */
+async function getSignedUploadUrl({ key, expiresIn }) {
   if (!isR2Configured()) {
-    const target = localPath(key);
-    await fs.promises.mkdir(path.dirname(target), { recursive: true });
-    await fs.promises.copyFile(filePath, target);
-    return;
+    const exp = Math.floor(Date.now() / 1000) + expiresIn;
+    return `${apiBase()}${LOCAL_URL_PREFIX}${key}?${new URLSearchParams({ exp: String(exp), sig: signLocal(key, exp, "upload", "") })}`;
   }
-  const stat = await fs.promises.stat(filePath);
-  await getS3Client().send(
-    new PutObjectCommand({
-      Bucket: env.R2.BUCKET_NAME,
-      Key: key,
-      Body: fs.createReadStream(filePath),
-      ContentLength: stat.size,
-      ContentType: contentType,
-    })
-  );
+  return getSignedUrl(getS3Client(), new PutObjectCommand({ Bucket: env.R2.BUCKET_NAME, Key: key }), { expiresIn });
+}
+
+/** Save a file sent to a local upload link (only without R2), after checking the link */
+async function saveLocalUpload(key, query, buffer) {
+  const exp = Number(query.exp);
+  const expected = signLocal(key, exp, "upload", "");
+  const given = String(query.sig || "");
+  if (
+    isR2Configured() ||
+    !(exp * 1000 > Date.now()) ||
+    given.length !== expected.length ||
+    !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected))
+  ) {
+    const error = new Error("This link has expired or is not valid");
+    error.statusCode = 403;
+    throw error;
+  }
+  await writeLocalFile(key, buffer);
+}
+
+/** Every object under a folder (prefix ends with "/"), as { key, size } */
+async function listPrefix(prefix) {
+  if (!isR2Configured()) {
+    const dir = localPath(prefix.slice(0, -1));
+    const names = await fs.promises.readdir(dir).catch(() => []);
+    return Promise.all(names.map(async (n) => ({ key: `${prefix}${n}`, size: (await fs.promises.stat(path.join(dir, n))).size })));
+  }
+  const found = [];
+  let token;
+  do {
+    const page = await getS3Client().send(
+      new ListObjectsV2Command({ Bucket: env.R2.BUCKET_NAME, Prefix: prefix, ContinuationToken: token })
+    );
+    found.push(...(page.Contents || []).map((o) => ({ key: o.Key, size: o.Size })));
+    token = page.IsTruncated ? page.NextContinuationToken : undefined;
+  } while (token);
+  return found;
 }
 
 /** Read a small stored object (e.g. an HLS playlist) as text */
@@ -357,7 +392,10 @@ async function deletePrefix(prefix) {
 
 module.exports = {
   readBuffer,
-  putFileAtKey,
+  putText,
+  getSignedUploadUrl,
+  saveLocalUpload,
+  listPrefix,
   readText,
   deletePrefix,
   isR2Configured,

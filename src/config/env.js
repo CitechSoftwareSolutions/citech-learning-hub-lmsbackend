@@ -22,13 +22,9 @@ module.exports = {
     },
   },
   MAX_FILE_SIZE_MB: parseInt(process.env.MAX_FILE_SIZE_MB || "50", 10),
-  // Recordings: uploaded in pieces, converted to encrypted HLS, original deleted
+  // Recordings: encrypted in the uploader's browser and stored only as encrypted streaming
   MEDIA: {
     MAX_UPLOAD_MB: parseInt(process.env.RECORDING_MAX_UPLOAD_MB || "4096", 10),
-    CHUNK_SIZE_MB: Math.min(Math.max(parseInt(process.env.RECORDING_CHUNK_MB || "8", 10) || 8, 1), 32),
-    TEMP_DIR: process.env.RECORDING_TEMP_DIR || "",
-    FFMPEG_PATH: process.env.FFMPEG_PATH || "ffmpeg",
-    FFPROBE_PATH: process.env.FFPROBE_PATH || "ffprobe",
     // Encrypts the per-video content keys stored in the database
     KEY_SECRET: process.env.MEDIA_KEY_SECRET || process.env.JWT_ACCESS_SECRET || "",
   },

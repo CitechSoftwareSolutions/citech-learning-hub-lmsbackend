@@ -1,10 +1,7 @@
-const fs = require("fs");
-const os = require("os");
-const path = require("path");
 const crypto = require("crypto");
-const { spawn } = require("child_process");
+const jwt = require("jsonwebtoken");
 const prisma = require("../config/db");
-const { MEDIA, API_URL } = require("../config/env");
+const { MEDIA, JWT_ACCESS_SECRET } = require("../config/env");
 const storageService = require("./storage.service");
 const paymentAccessService = require("./paymentAccess.service");
 const { BadRequestError, NotFoundError, ForbiddenError, AppError } = require("../utils/errors");
@@ -12,22 +9,28 @@ const { BadRequestError, NotFoundError, ForbiddenError, AppError } = require("..
 /**
  * Protected class recordings.
  *
- * 1. Upload: the browser sends the video in pieces (any size up to RECORDING_MAX_UPLOAD_MB),
- *    which are appended to a temporary file on this server.
- * 2. Processing: ffmpeg turns it into HLS (10-second pieces) encrypted with AES-128 under a
- *    fresh random key per video. The pieces go to storage (R2, or local disk); the original
- *    file is deleted, so no plain video is kept anywhere.
+ * 1. Upload: the uploader's browser cuts the video into short streaming pieces (HLS), encrypts each
+ *    with AES-128 under a fresh random key made here, and sends them straight to storage with
+ *    short-lived links. Nothing passes through this server (Vercel refuses bodies over 4.5 MB and
+ *    has no disk or ffmpeg), and no plain video is ever stored.
+ * 2. Saving: when the recording is saved, the pieces are checked and the playlist is written.
  * 3. Playback: the playlist and the key are only served to a signed-in user allowed to watch,
  *    and only with their token in the Authorization header. The encrypted pieces are fetched
  *    through short-lived signed links. A download tool that grabs the pieces or the playlist
  *    link gets nothing playable: it cannot get the key without the viewer's token.
  *
  * Nothing stops a screen recording; the player's moving watermark discourages sharing one.
+ *
+ * (The recording_uploads table belonged to the earlier server-side conversion and is no longer used.)
  */
 
-const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv|avi)$/i;
-const SEGMENT_SECONDS = 10;
-const TEMP_DIR = path.resolve(MEDIA.TEMP_DIR || path.join(__dirname, "../../uploads/tmp/recordings"));
+const VIDEO_EXT = /\.(mp4|m4v|mov|webm|mkv)$/i;
+const MB = 1024 * 1024;
+/** About 11 hours of 6-second pieces */
+const MAX_SEGMENTS = 7000;
+const MAX_LINKS_PER_REQUEST = 50;
+const LINK_TTL_SECS = 2 * 60 * 60;
+const UPLOAD_TTL_SECS = 24 * 60 * 60;
 
 // ── Content key encryption at rest ─────────────────────────────────────────
 
@@ -67,12 +70,6 @@ async function taughtBatchIds(userId) {
   return [...new Set([...direct, ...viaCourse])];
 }
 
-async function assertCanManageBatch(user, batchId) {
-  if (user.role === "ADMIN") return;
-  if (user.role === "INSTRUCTOR" && (await taughtBatchIds(user.userId)).includes(batchId)) return;
-  throw new ForbiddenError("You can only manage recordings of batches you teach");
-}
-
 /** Whether this signed-in user may watch this recording (same rules as the recordings pages) */
 async function assertCanWatch(user, material, now = new Date()) {
   if (user.role === "ADMIN") return;
@@ -101,272 +98,112 @@ async function assertCanWatch(user, material, now = new Date()) {
   }
 }
 
-// ── Upload in pieces ───────────────────────────────────────────────────────
+// ── Upload from the browser ────────────────────────────────────────────────
 
-function cleanText(value, max) {
-  const text = value === undefined || value === null ? "" : String(value).trim();
-  return text ? text.slice(0, max) : null;
-}
+/** Its own key, so an upload token can never pass as a sign-in token */
+const uploadSecret = () => crypto.createHmac("sha256", JWT_ACCESS_SECRET).update("recording-upload").digest("hex");
+const segmentName = (index) => `seg_${String(index).padStart(5, "0")}.ts`;
 
 /**
- * Start an upload: creates the recording (hidden from students until processed) and an
- * upload record. Returns { uploadId, materialId, chunkSize, totalChunks }.
+ * Start an upload. The returned token names it from here on; `key` is what the browser encrypts with.
+ * No recording exists until one is saved with the token.
  */
-async function startUpload(user, body = {}) {
-  const title = cleanText(body.title, 200);
-  if (!title) throw new BadRequestError("Title is required");
-  const fileName = cleanText(body.file_name, 255);
-  if (!fileName || !VIDEO_EXT.test(fileName)) throw new BadRequestError("Choose a video file (MP4, MOV, WebM, MKV, AVI)");
-  const totalBytes = Number(body.file_size);
-  const maxBytes = MEDIA.MAX_UPLOAD_MB * 1024 * 1024;
-  if (!Number.isSafeInteger(totalBytes) || totalBytes <= 0) throw new BadRequestError("The file size is missing");
-  if (totalBytes > maxBytes) throw new BadRequestError(`The video must be ${MEDIA.MAX_UPLOAD_MB} MB or less`);
+function startUpload(user, { file_name: rawName, file_size: rawSize } = {}) {
+  const name = String(rawName || "").trim().slice(-255);
+  if (!VIDEO_EXT.test(name)) throw new BadRequestError("Choose a video file (MP4, M4V, MOV, WebM or MKV)");
+  const size = Number(rawSize);
+  if (!Number.isSafeInteger(size) || size <= 0) throw new BadRequestError("The video file is empty");
+  if (size > MEDIA.MAX_UPLOAD_MB * MB) throw new BadRequestError(`The video must be ${MEDIA.MAX_UPLOAD_MB} MB or less`);
 
-  const batchId = Number(body.batch_id);
-  const moduleId = Number(body.module_id);
-  if (!Number.isInteger(batchId) || batchId <= 0) throw new BadRequestError("Batch is required");
-  if (!Number.isInteger(moduleId) || moduleId <= 0) throw new BadRequestError("Module is required");
-  const [batch, moduleRow] = await Promise.all([
-    prisma.batch.findUnique({ where: { batchId } }),
-    prisma.module.findUnique({ where: { moduleId } }),
-  ]);
-  if (!batch) throw new NotFoundError("Batch not found");
-  if (!moduleRow) throw new NotFoundError("Module not found");
-  if (moduleRow.courseId !== batch.courseId) throw new BadRequestError("The module does not belong to this batch's course");
-  await assertCanManageBatch(user, batchId);
-
-  const visibility = String(body.visibility || "VISIBLE").toUpperCase() === "HIDDEN" ? "HIDDEN" : "VISIBLE";
-  // Optional: students can watch until this moment
-  let deadlineAt = null;
-  if (body.deadline_at) {
-    deadlineAt = new Date(body.deadline_at);
-    if (Number.isNaN(deadlineAt.getTime())) throw new BadRequestError("Access deadline is not a valid date");
-  }
-  const chunkSize = MEDIA.CHUNK_SIZE_MB * 1024 * 1024;
-
-  await fs.promises.mkdir(TEMP_DIR, { recursive: true });
-  const material = await prisma.lectureMaterial.create({
-    data: {
-      title,
-      description: cleanText(body.description, 2000),
-      batchId,
-      moduleId,
-      materialType: "VIDEO",
-      fileName,
-      fileSizeBytes: totalBytes <= 2147483647 ? totalBytes : null,
-      mimeType: cleanText(body.mime_type, 100),
-      visibility,
-      deadlineAt,
-      streamStatus: "UPLOADING",
-      uploadedBy: user.userId,
-      version: 1,
-    },
-  });
-  const upload = await prisma.recordingUpload.create({
-    data: {
-      materialId: material.materialId,
-      createdBy: user.userId,
-      fileName,
-      mimeType: cleanText(body.mime_type, 100),
-      totalBytes: BigInt(totalBytes),
-      chunkSize,
-      tempPath: path.join(TEMP_DIR, `${material.materialId}-${crypto.randomBytes(8).toString("hex")}.upload`),
-    },
-  });
+  const key = crypto.randomBytes(16);
+  const upload = { path: `streams/${crypto.randomBytes(16).toString("hex")}/`, sealed: sealKey(key), name, size, userId: user.userId };
   return {
-    uploadId: upload.uploadId,
-    materialId: material.materialId,
-    chunkSize,
-    totalChunks: Math.ceil(totalBytes / chunkSize),
+    upload_token: jwt.sign(upload, uploadSecret(), { expiresIn: UPLOAD_TTL_SECS }),
+    key: key.toString("base64"),
   };
 }
 
-async function loadUpload(user, uploadId) {
-  const upload = await prisma.recordingUpload.findUnique({ where: { uploadId: String(uploadId) } });
-  if (!upload) throw new NotFoundError("Upload not found or already finished");
-  if (user.role !== "ADMIN" && upload.createdBy !== user.userId) throw new NotFoundError("Upload not found or already finished");
+function readUploadToken(token, userId) {
+  let upload = null;
+  try {
+    upload = jwt.verify(String(token), uploadSecret(), { algorithms: ["HS256"] });
+  } catch {
+    // answered below
+  }
+  if (!upload || upload.userId !== userId) throw new BadRequestError("This upload has expired. Choose the video file again.");
   return upload;
 }
 
-/**
- * Receive piece number `index`. Pieces arrive in order; a piece that was already stored
- * (a retry after a dropped connection) is acknowledged without writing it twice.
- */
-async function receiveChunk(user, uploadId, indexParam, buffer) {
-  const upload = await loadUpload(user, uploadId);
-  const index = Number(indexParam);
-  if (!Number.isInteger(index) || index < 0) throw new BadRequestError("Invalid piece number");
-  if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw new BadRequestError("The piece is empty");
-  if (index < upload.nextChunk) return { received: Number(upload.receivedBytes), nextChunk: upload.nextChunk };
-  if (index > upload.nextChunk) throw new AppError(`Piece ${upload.nextChunk} is expected next`, 409);
+const isSaved = async (upload) => (await prisma.lectureMaterial.count({ where: { streamPath: upload.path } })) > 0;
 
-  const total = Number(upload.totalBytes);
-  const isLast = (index + 1) * upload.chunkSize >= total;
-  const expected = isLast ? total - index * upload.chunkSize : upload.chunkSize;
-  if (buffer.length !== expected) throw new BadRequestError(`Piece ${index} should be ${expected} bytes`);
-
-  await fs.promises.appendFile(upload.tempPath, buffer);
-  const updated = await prisma.recordingUpload.update({
-    where: { uploadId: upload.uploadId },
-    data: { nextChunk: index + 1, receivedBytes: BigInt(Number(upload.receivedBytes) + buffer.length) },
-  });
-  return { received: Number(updated.receivedBytes), nextChunk: updated.nextChunk };
-}
-
-/** All pieces are in: start processing. Returns at once; processing runs in the background. */
-async function completeUpload(user, uploadId) {
-  const upload = await loadUpload(user, uploadId);
-  if (Number(upload.receivedBytes) !== Number(upload.totalBytes)) {
-    throw new BadRequestError("The upload is not complete yet");
+/** Links to send the next pieces to storage */
+async function uploadLinks(user, { upload_token: token, from, count } = {}) {
+  const upload = readUploadToken(token, user.userId);
+  const first = Number(from);
+  const total = Number(count);
+  if (!Number.isInteger(first) || first < 0 || !Number.isInteger(total) || total < 1 || total > MAX_LINKS_PER_REQUEST) {
+    throw new BadRequestError("Invalid piece numbers");
   }
-  await prisma.lectureMaterial.update({ where: { materialId: upload.materialId }, data: { streamStatus: "PROCESSING", streamError: null } });
-  enqueue(upload.uploadId);
-  return { materialId: upload.materialId, status: "PROCESSING" };
+  if (first + total > MAX_SEGMENTS + MAX_LINKS_PER_REQUEST) throw new BadRequestError("The video is too long");
+  if (await isSaved(upload)) throw new BadRequestError("This upload is already saved as a recording");
+  return {
+    urls: await Promise.all(
+      Array.from({ length: total }, (_, i) =>
+        storageService.getSignedUploadUrl({ key: `${upload.path}${segmentName(first + i)}`, expiresIn: LINK_TTL_SECS })
+      )
+    ),
+  };
 }
 
-/** Stop an upload: removes the unfinished recording and its temporary file */
-async function cancelUpload(user, uploadId) {
-  const upload = await loadUpload(user, uploadId);
-  await fs.promises.rm(upload.tempPath, { force: true });
-  await prisma.lectureMaterial.delete({ where: { materialId: upload.materialId } });
+/** Give up an upload that was not saved */
+async function cancelUpload(user, { upload_token: token } = {}) {
+  const upload = readUploadToken(token, user.userId);
+  if (!(await isSaved(upload))) await storageService.deletePrefix(upload.path);
   return { cancelled: true };
 }
 
-// ── Processing queue (one video at a time) ─────────────────────────────────
-
-const queue = [];
-let running = false;
-
-function enqueue(uploadId) {
-  if (!queue.includes(uploadId)) queue.push(uploadId);
-  if (!running) runQueue();
-}
-
-async function runQueue() {
-  running = true;
-  while (queue.length) {
-    const uploadId = queue.shift();
-    try {
-      await processUpload(uploadId);
-    } catch (err) {
-      console.error(`[recordings] processing ${uploadId} failed:`, err.message);
-    }
+/**
+ * Check that every piece arrived and write the playlist. `segments` is the length of each piece in
+ * seconds. Returns the recording columns of the finished stream.
+ */
+async function finishUpload(token, segments, userId) {
+  const upload = readUploadToken(token, userId);
+  if (!Array.isArray(segments) || segments.length === 0 || segments.length > MAX_SEGMENTS) {
+    throw new BadRequestError("The video did not finish uploading. Upload it again.");
   }
-  running = false;
-}
+  const lengths = segments.map(Number);
+  if (lengths.some((n) => !Number.isFinite(n) || n <= 0 || n > 3600)) throw new BadRequestError("The video could not be read. Upload it again.");
+  if (await isSaved(upload)) throw new BadRequestError("This upload is already saved as a recording");
 
-function run(cmd, args) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
-    let out = "";
-    let err = "";
-    child.stdout.on("data", (d) => (out += d));
-    child.stderr.on("data", (d) => (err = (err + d).slice(-4000)));
-    child.on("error", (e) => reject(new Error(e.code === "ENOENT" ? `${cmd} is not installed on the server` : e.message)));
-    child.on("close", (code) => (code === 0 ? resolve(out) : reject(new Error(`${path.basename(cmd)} failed: ${err.trim().split("\n").pop()}`))));
-  });
-}
-
-async function probe(file) {
-  const out = await run(MEDIA.FFPROBE_PATH, ["-v", "error", "-show_entries", "format=duration:stream=codec_type,codec_name", "-of", "json", file]);
-  const data = JSON.parse(out);
-  const video = (data.streams || []).find((s) => s.codec_type === "video");
-  const audio = (data.streams || []).find((s) => s.codec_type === "audio");
-  if (!video) throw new Error("The file has no video track");
-  return { duration: Math.round(Number(data.format?.duration) || 0), videoCodec: video.codec_name, audioCodec: audio?.codec_name || null };
-}
-
-async function encode(input, workDir, keyInfoPath, copy) {
-  const codec = copy
-    ? ["-c", "copy"]
-    : ["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-vf", "scale=-2:'min(720,ih)'", "-c:a", "aac", "-b:a", "128k"];
-  await run(MEDIA.FFMPEG_PATH, [
-    "-y", "-hide_banner", "-loglevel", "error",
-    "-i", input,
-    "-map", "0:v:0", "-map", "0:a:0?",
-    ...codec,
-    "-f", "hls",
-    "-hls_time", String(SEGMENT_SECONDS),
-    "-hls_playlist_type", "vod",
-    "-hls_key_info_file", keyInfoPath,
-    "-hls_segment_filename", path.join(workDir, "seg_%05d.ts"),
-    path.join(workDir, "index.m3u8"),
-  ]);
-}
-
-async function processUpload(uploadId) {
-  const upload = await prisma.recordingUpload.findUnique({ where: { uploadId } });
-  if (!upload) return;
-  const workDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "citech-hls-"));
-  try {
-    const info = await probe(upload.tempPath);
-    const key = crypto.randomBytes(16);
-    const iv = crypto.randomBytes(16).toString("hex");
-    const keyPath = path.join(workDir, "content.key");
-    const keyInfoPath = path.join(workDir, "key.info");
-    await fs.promises.writeFile(keyPath, key);
-    // Line 1 is a placeholder URI: the real key address is put in when the playlist is served
-    await fs.promises.writeFile(keyInfoPath, `key\n${keyPath}\n${iv}\n`);
-
-    // Already H.264/AAC (most phone and Zoom recordings): repackage without re-encoding (fast)
-    const canCopy = info.videoCodec === "h264" && (!info.audioCodec || info.audioCodec === "aac");
-    try {
-      await encode(upload.tempPath, workDir, keyInfoPath, canCopy);
-    } catch (err) {
-      if (!canCopy) throw err;
-      await encode(upload.tempPath, workDir, keyInfoPath, false);
-    }
-    await fs.promises.rm(keyPath, { force: true });
-
-    const streamPath = `streams/${upload.materialId}-${crypto.randomBytes(8).toString("hex")}/`;
-    const files = (await fs.promises.readdir(workDir)).filter((f) => f.endsWith(".ts") || f === "index.m3u8");
-    for (const f of files) {
-      await storageService.putFileAtKey(
-        `${streamPath}${f}`,
-        path.join(workDir, f),
-        f.endsWith(".ts") ? "video/mp2t" : "application/vnd.apple.mpegurl"
-      );
-    }
-
-    const previous = await prisma.lectureMaterial.findUnique({ where: { materialId: upload.materialId }, select: { streamPath: true } });
-    await prisma.lectureMaterial.update({
-      where: { materialId: upload.materialId },
-      data: {
-        streamStatus: "READY",
-        streamPath,
-        streamKey: sealKey(key),
-        streamError: null,
-        durationSecs: info.duration || null,
-        fileUrl: null,
-        vimeoVideoId: null,
-        videoLinkUrl: null,
-      },
-    });
-    if (previous?.streamPath && previous.streamPath !== streamPath) await storageService.deletePrefix(previous.streamPath);
-    await prisma.recordingUpload.delete({ where: { uploadId } }).catch(() => {});
-    await fs.promises.rm(upload.tempPath, { force: true });
-  } catch (err) {
-    await prisma.lectureMaterial
-      .update({ where: { materialId: upload.materialId }, data: { streamStatus: "FAILED", streamError: err.message.slice(0, 500) } })
-      .catch(() => {});
-    await prisma.recordingUpload.delete({ where: { uploadId } }).catch(() => {});
-    await fs.promises.rm(upload.tempPath, { force: true });
-    throw err;
-  } finally {
-    await fs.promises.rm(workDir, { recursive: true, force: true });
+  const stored = new Map((await storageService.listPrefix(upload.path)).map((o) => [o.key, o.size]));
+  if (lengths.some((_, i) => !(stored.get(`${upload.path}${segmentName(i)}`) > 0))) {
+    throw new BadRequestError("The video did not finish uploading. Upload it again.");
   }
-}
-
-/** After a restart: carry on with videos that were being processed; fail unfinished ones */
-async function resumeInterrupted() {
-  try {
-    const pending = await prisma.recordingUpload.findMany({ include: { material: { select: { streamStatus: true } } } });
-    for (const upload of pending) {
-      if (upload.material.streamStatus === "PROCESSING" && fs.existsSync(upload.tempPath)) enqueue(upload.uploadId);
-    }
-  } catch (err) {
-    console.error("[recordings] could not resume processing:", err.message);
-  }
+  await storageService.putText(
+    `${upload.path}index.m3u8`,
+    [
+      "#EXTM3U",
+      "#EXT-X-VERSION:3",
+      `#EXT-X-TARGETDURATION:${Math.ceil(Math.max(...lengths))}`,
+      "#EXT-X-MEDIA-SEQUENCE:0",
+      "#EXT-X-PLAYLIST-TYPE:VOD",
+      // "key" resolves to /api/stream/:id/key next to the playlist. With no IV given, each piece's IV is its number
+      '#EXT-X-KEY:METHOD=AES-128,URI="key"',
+      ...lengths.flatMap((n, i) => [`#EXTINF:${n.toFixed(6)},`, segmentName(i)]),
+      "#EXT-X-ENDLIST",
+      "",
+    ].join("\n"),
+    "application/vnd.apple.mpegurl"
+  );
+  return {
+    streamStatus: "READY",
+    streamPath: upload.path,
+    streamKey: upload.sealed,
+    fileName: upload.name,
+    // The column is a 32-bit number
+    fileSizeBytes: upload.size <= 2147483647 ? upload.size : null,
+    durationSecs: Math.max(1, Math.round(lengths.reduce((a, b) => a + b, 0))),
+  };
 }
 
 /** Remove a recording's stored stream (when it is deleted or replaced) */
@@ -385,7 +222,7 @@ async function loadReady(materialIdParam) {
 }
 
 /**
- * The HLS playlist for one viewer: the key address points back to this API (token needed),
+ * The HLS playlist for one viewer: the key address stays relative, so it is this API's (token needed),
  * and every encrypted piece gets a signed link that lasts long enough to watch the video.
  */
 async function playlistFor(user, materialIdParam) {
@@ -393,12 +230,9 @@ async function playlistFor(user, materialIdParam) {
   await assertCanWatch(user, material);
   const source = await storageService.readText(`${material.streamPath}index.m3u8`);
   const ttl = Math.max(6 * 3600, (material.durationSecs || 0) * 2 + 3600);
-  const base = (API_URL || "").replace(/\/$/, "");
   const lines = [];
   for (const line of source.split("\n")) {
-    if (line.startsWith("#EXT-X-KEY")) {
-      lines.push(line.replace(/URI="[^"]*"/, `URI="${base}/api/stream/${material.materialId}/key"`));
-    } else if (line && !line.startsWith("#")) {
+    if (line && !line.startsWith("#")) {
       lines.push(await storageService.getSignedDownloadUrl({ key: `${material.streamPath}${line.trim()}`, inline: true, expiresIn: ttl }));
     } else {
       lines.push(line);
@@ -416,16 +250,13 @@ async function keyFor(user, materialIdParam) {
 
 module.exports = {
   startUpload,
-  receiveChunk,
-  completeUpload,
+  uploadLinks,
+  finishUpload,
   cancelUpload,
-  processUpload,
-  resumeInterrupted,
   deleteStream,
   playlistFor,
   keyFor,
   sealKey,
   openKey,
   assertCanWatch,
-  TEMP_DIR,
 };
