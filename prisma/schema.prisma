@@ -1537,6 +1537,9 @@ model CourseRegistration {
   bundleGroup        String?                  @map("bundle_group") @db.VarChar(36)
   /// The schedule chosen (a batch scheduleLabel); the student joins an open batch with it
   scheduleLabel      String?                  @map("schedule_label") @db.VarChar(60)
+  /// "Please pay" emails an admin sent while it was unpaid (Unpaid Registrations)
+  lastReminderAt     DateTime?                @map("last_reminder_at")
+  reminderCount      Int                      @default(0) @map("reminder_count")
   createdAt          DateTime                 @default(now()) @map("created_at")
   updatedAt          DateTime                 @updatedAt @map("updated_at")
 
@@ -1723,6 +1726,9 @@ model WorkshopBooking {
   /// Set by an admin to switch the link off; the row is kept, and clearing it switches the link back on
   passRevokedAt    DateTime?             @map("pass_revoked_at")
   passLastOpenedAt DateTime?             @map("pass_last_opened_at")
+  /// "Please pay" emails an admin sent while it was unpaid (Unpaid Registrations)
+  lastReminderAt     DateTime?                @map("last_reminder_at")
+  reminderCount      Int                      @default(0) @map("reminder_count")
   createdAt        DateTime              @default(now()) @map("created_at")
   updatedAt        DateTime              @updatedAt @map("updated_at")
 

@@ -135,6 +135,11 @@ async function quote(course, option, paymentType = "FULL_PAYMENT") {
   };
 }
 
+/** Today's price of one study option of a course, by course id */
+async function quoteForCourse(courseId, option, paymentType) {
+  return quote(await courseRegistrationRepository.findCourse(courseId), option, paymentType || "FULL_PAYMENT");
+}
+
 // ── Formatting ──────────────────────────────────────────────────────────────
 
 function optionLabel(reg) {
@@ -542,6 +547,7 @@ async function listForAdmin(query = {}) {
 
 module.exports = {
   createRegistration,
+  quoteForCourse,
   getRegistration,
   completePaidRegistration,
   completePaidBundle,

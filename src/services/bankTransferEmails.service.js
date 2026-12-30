@@ -79,6 +79,37 @@ async function sendPaymentInstructions(p) {
   });
 }
 
+/** Registered but no accepted slip yet: what is left to do, how to pay and where to upload the slip */
+async function sendRegistrationReminder(p) {
+  const bankRows = await bankTransfer.bankDetailRows();
+  const details = await bankTransfer.getBankDetails();
+  const intro = p.slipRejected
+    ? `Your place for ${p.itemLabel} is not confirmed yet, because the bank slip you sent could not be accepted. Please upload a new slip using the button below.`
+    : `Thank you for registering for ${p.itemLabel}. We have not received your bank slip yet, so your place is not confirmed. Please pay by bank transfer and upload a photo or PDF of the slip using the button below.`;
+  return send({
+    to: p.to,
+    subject: `Reminder: upload your bank slip - ${p.itemLabel}`,
+    title: "Payment Reminder",
+    fullName: p.fullName,
+    introHtml: escapeHtml(intro),
+    introText: intro,
+    boxTitle: "Payment details",
+    rows: [
+      [p.kindLabel, p.itemLabel],
+      ...(p.extraRows || []),
+      ["Amount to pay", money(p.amount, p.currencyCode), true],
+      ...bankRows,
+      ["Payment reference", mono(shortRef(p.reference)), "raw"],
+    ],
+    button: { label: "Upload Bank Slip", url: p.uploadUrl },
+    footer:
+      (details.instructions ? `${details.instructions} ` : "") +
+      (bankRows.length ? "" : "Our team will send you the bank account details. ") +
+      "If you have already paid, you only need to upload the slip.",
+    label: `${p.kindLabel} payment reminder`,
+  });
+}
+
 /** The slip arrived and is waiting for review */
 async function sendSlipReceived({ to, fullName, itemLabel, kindLabel, amount, currencyCode, reference, statusUrl }) {
   const intro = `We received your bank slip for ${itemLabel}. Our team will check it shortly; you will get an email as soon as it is approved.`;
@@ -180,4 +211,4 @@ async function sendDueReminder({ to, fullName, items, payUrl }) {
   });
 }
 
-module.exports = { sendDueReminder, shortRef, sendPaymentInstructions, sendSlipReceived, sendSlipRejected, sendSlipAdminNotice };
+module.exports = { sendDueReminder, sendRegistrationReminder, shortRef, sendPaymentInstructions, sendSlipReceived, sendSlipRejected, sendSlipAdminNotice };

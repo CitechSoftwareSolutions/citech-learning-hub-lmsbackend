@@ -1,4 +1,5 @@
 const prisma = require("../config/db");
+const unpaidRegistrationRepository = require("./unpaidRegistration.repository");
 
 class AdminRepository {
   /**
@@ -840,7 +841,8 @@ class AdminRepository {
       overdueInstallments,
       ungradedSubmissions,
       highCapacityBatches,
-      imminentExams
+      imminentExams,
+      unpaidRegistrations
     ] = await Promise.all([
       prisma.paymentInstallment.findMany({
         where: {
@@ -887,7 +889,8 @@ class AdminRepository {
             }
           }
         }
-      })
+      }),
+      unpaidRegistrationRepository.count()
     ]);
 
     const totalOverdueAmount = overdueInstallments.reduce(
@@ -923,6 +926,19 @@ class AdminRepository {
         actionLabel: "Review Overdue Payments",
         actionHref: "/admin/dashboard#payments",
         count: overdueInstallments.length
+      });
+    }
+
+    if (unpaidRegistrations > 0) {
+      alerts.push({
+        id: "alert-unpaid-registrations",
+        type: "UNPAID_REGISTRATIONS",
+        severity: "WARNING",
+        title: `${unpaidRegistrations} Registration${unpaidRegistrations > 1 ? "s" : ""} Without a Bank Slip`,
+        description: "They registered but have not uploaded a bank slip. You can email them a reminder.",
+        actionLabel: "View Unpaid Registrations",
+        actionHref: "/admin/unpaid-registrations",
+        count: unpaidRegistrations
       });
     }
 

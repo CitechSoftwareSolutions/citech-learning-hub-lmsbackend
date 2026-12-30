@@ -38,6 +38,7 @@ const lecturerPayRoutes = require("./routes/lecturerPay.routes");
 // Practice tests built from the question bank (Practice Questions), not the removed bookable mock exams
 const studentMockExamsRoutes = require("./routes/studentMockExams.routes");
 const registrationSlipRoutes = require("./routes/registrationSlip.routes");
+const unpaidRegistrationRoutes = require("./routes/unpaidRegistration.routes");
 const duesRoutes = require("./routes/dues.routes");
 const lecturerPortalRoutes = require("./routes/lecturerPortal.routes");
 const filesRoutes = require("./routes/files.route");
@@ -70,6 +71,7 @@ app.use("/api/admin/bundles", courseBundleRoutes);
 app.use("/api/admin/live", liveAdminRoutes);
 app.use("/api/admin/lecturer-pay", lecturerPayRoutes);
 app.use("/api/admin/registration-slips", registrationSlipRoutes);
+app.use("/api/admin/unpaid-registrations", unpaidRegistrationRoutes);
 app.use("/api/admin/dues", duesRoutes);
 app.use("/api/live", liveClassroomRoutes);
 app.use("/api/lecturer", lecturerPortalRoutes);
